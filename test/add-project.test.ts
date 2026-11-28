@@ -404,6 +404,25 @@ test('a project still in quarantine from a link with automatic approval off is n
   assert.deepEqual((await h!.plugin.getState()).added_projects.map((p) => p.id), ['proj-1'], 'still waits for the user in the panel')
 })
 
+test('automatic approval fails closed when Orca does not list the project after repo add: quarantined, not allowed, shown in the panel', async () => {
+  await ready()
+  const listing = h!.host.handlers['project.list']!
+  let calls = 0
+  h!.host.handlers['project.list'] = async (p) => {
+    // The listings before repo add answer; the one right after it fails.
+    if (h!.execCalls.some((c) => c.args[0] === 'repo' && c.args[1] === 'add') && calls++ === 0) throw new Error('busy')
+    return listing(p)
+  }
+  const r = await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
+  assert.equal(r.ok, true, JSON.stringify(r.error))
+  assert.equal(r.data.listed, false)
+  assert.equal(r.data.allowed, false)
+  assert.deepEqual(h!.plugin.store.link('link-a')!.allowed_projects, [])
+  assert.ok(((h!.host.store.get('added_projects') as any[]) ?? []).some((p) => p.id === 'proj-1'), 'in the quarantine')
+  assert.ok(!((h!.host.store.get('trusted_projects') as any[]) ?? []).some((p) => p.id === 'proj-1'), 'not trusted')
+  assert.deepEqual((await h!.plugin.getState()).added_projects.map((p) => p.id), ['proj-1'])
+})
+
 test('a project Orca already had is not recorded as added, but inside the clone folder it still waits for approval', async () => {
   await ready({ autoAllow: false })
   await mkdir(join(root, 'widget', '.git'), { recursive: true })

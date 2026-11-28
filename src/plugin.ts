@@ -741,13 +741,14 @@ export class Plugin {
       // it is approved like the panel's "Allow" button, and ticked in this link's explicit list when "allow all
       // projects" is off (that list is left untouched while it is on). Only this link's list changes.
       // A project still waiting in the quarantine that this call did not clone (another link, with the switch off, added
-      // it) keeps waiting: the approval is global, so it stays the user's decision in the panel.
+      // it) keeps waiting: the approval is global, so it stays the user's decision in the panel. So does one Orca does
+      // not list right now (the listing failed or lags): it could not be ticked, so it fails closed and the panel shows it.
       const pendingBefore = this.quarantine.some((q) => q.id === project.id && q.host_id === project.host_id)
-      const autoAllow = link.auto_allow_added_projects !== false && (cloned || !pendingBefore)
+      const autoAllow = link.auto_allow_added_projects !== false && listed !== undefined && (cloned || !pendingBefore)
       if (autoAllow) {
         this.approve({ id: project.id, host_id: project.host_id })
         await this.saveQuarantine()
-        if (link.allow_all_projects !== true && listed !== undefined && !link.allowed_projects.some((p) => p.id === project.id && p.host_id === project.host_id)) {
+        if (link.allow_all_projects !== true && !link.allowed_projects.some((p) => p.id === project.id && p.host_id === project.host_id)) {
           link.allowed_projects = [...link.allowed_projects, { id: project.id, host_id: project.host_id, name: project.name }]
           await this.store.saveLinks()
         }
