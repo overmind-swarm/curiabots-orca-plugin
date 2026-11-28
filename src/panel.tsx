@@ -112,6 +112,11 @@ async function setAllowAdd(link: LinkView, on: boolean): Promise<void> {
   await refresh()
 }
 
+async function setAutoAllow(link: LinkView, on: boolean): Promise<void> {
+  await plugin.request('link.addProjects.autoAllow', { link_id: link.link_id, on })
+  await refresh()
+}
+
 function setOpen(linkId: string, open: boolean): void {
   set(projectsOpen, { ...read(projectsOpen), [linkId]: open })
 }
@@ -227,6 +232,12 @@ function addProjectsSection(link: LinkView, t: ReturnType<typeof strings>) {
       />
       {/* One neutral, informative text next to the switch, on or off: what adding a project does. */}
       <Text muted size="xs">{!root.valid ? (root.configured ? t.allowAddBadRoot : t.allowAddNoRoot) : t.allowAddHelp}</Text>
+      {link.allow_add_projects ? (
+        <Stack gap="xs">
+          <Switch label={t.autoAllow} checked={link.auto_allow_added_projects} onChange={(on: boolean) => void setAutoAllow(link, on)} />
+          <Text muted size="xs">{link.auto_allow_added_projects ? t.autoAllowOnHelp : t.autoAllowOffHelp}</Text>
+        </Stack>
+      ) : null}
     </Stack>
   )
 }

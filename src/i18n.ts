@@ -31,7 +31,10 @@ const en = {
   addedTrust: 'Allow',
   allowAdd: 'Allow adding projects',
   allowAddHelp:
-    'Your agent can ask to add a Git repository to this Orca. When you confirm, CuriaBots clones the repository into the configured folder and adds it to Orca. Cloning uses Git and the credentials set up on this computer. To work in it, you can allow it from the project settings.',
+    'Your agent can ask to add a Git repository to this Orca. When you confirm, CuriaBots clones the repository into the configured folder and adds it to Orca. Cloning uses Git and the credentials set up on this computer.',
+  autoAllow: 'Allow added projects automatically',
+  autoAllowOnHelp: 'On: when you confirm adding a project in CuriaBots, it is available for jobs on this link.',
+  autoAllowOffHelp: 'Off: an added project is available for jobs once you allow it in this panel.',
   allowAddNoRoot: 'To turn it on, first set the clone folder ("Clone folder for new projects") in this plugin\'s settings.',
   allowAddBadRoot: 'The clone folder in the settings does not exist or is not an absolute path. Set an existing folder to turn this on.',
   noProjectsFound: 'Orca lists no Git projects.',
@@ -104,7 +107,10 @@ const es: Strings = {
   addedTrust: 'Autorizar',
   allowAdd: 'Permitir añadir proyectos',
   allowAddHelp:
-    'Tu agente podrá pedir que se añada un repositorio Git a este Orca. Al confirmar, CuriaBots clonará el repositorio en la carpeta configurada y lo añadirá a Orca. El clonado utiliza Git y las credenciales configuradas en este equipo. Para trabajar en él, podrás autorizarlo desde la configuración de proyectos.',
+    'Tu agente podrá pedir que se añada un repositorio Git a este Orca. Al confirmar, CuriaBots clonará el repositorio en la carpeta configurada y lo añadirá a Orca. El clonado utiliza Git y las credenciales configuradas en este equipo.',
+  autoAllow: 'Autorizar automáticamente los proyectos añadidos',
+  autoAllowOnHelp: 'Activado: al confirmar el alta de un proyecto en CuriaBots, quedará disponible para trabajos en esta vinculación.',
+  autoAllowOffHelp: 'Desactivado: un proyecto añadido estará disponible para trabajos cuando lo autorices en este panel.',
   allowAddNoRoot: 'Para activarlo, indica antes la carpeta de clonado («Clone folder for new projects») en los ajustes de este plugin.',
   allowAddBadRoot: 'La carpeta de clonado de los ajustes no existe o no es una ruta absoluta. Indica una carpeta existente para activarlo.',
   noProjectsFound: 'Orca no lista ningún proyecto Git.',

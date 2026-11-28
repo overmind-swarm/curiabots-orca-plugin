@@ -99,6 +99,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     await ready
     return { ok: await plugin.setAllowAddProjects(String(input?.link_id ?? ''), input?.on === true) }
   })
+  orca.panels.handle('link.addProjects.autoAllow', async (input) => {
+    await ready
+    return { ok: await plugin.setAutoAllowAdded(String(input?.link_id ?? ''), input?.on === true) }
+  })
   orca.panels.handle('projects.trust', async (input) => {
     await ready
     return { ok: await plugin.trustProject(String(input?.id ?? ''), String(input?.host_id ?? '')) }

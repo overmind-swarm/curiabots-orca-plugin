@@ -34,8 +34,11 @@ async function fakeClone(args: string[]) {
   return { stdout: '', stderr: '' }
 }
 
-/** A linked link `link-a` with the switch on, the clone folder set and project.list knowing what repo add added. */
-async function ready(opts: { allowAdd?: boolean; rootSetting?: string | null } = {}) {
+/**
+ * A linked link `link-a` with the switch on, the clone folder set and project.list knowing what repo add added.
+ * `autoAllow: false` turns "Allow added projects automatically" off (it is on by default): the quarantine tests.
+ */
+async function ready(opts: { allowAdd?: boolean; rootSetting?: string | null; autoAllow?: boolean } = {}) {
   h = await setup()
   h.host.settingValues.cloneRoot = opts.rootSetting === undefined ? root : (opts.rootSetting ?? '')
   const added: { id: string; name: string; kind: string; hostId: string; path: string }[] = []
@@ -51,6 +54,7 @@ async function ready(opts: { allowAdd?: boolean; rootSetting?: string | null } =
   }
   h.git = fakeClone
   await h.link('link-a', 'tok_' + 'a'.repeat(40))
+  if (opts.autoAllow === false) await h.plugin.setAutoAllowAdded('link-a', false)
   if (opts.allowAdd !== false) await h.plugin.setAllowAddProjects('link-a', true)
   await until(() => h!.skill.connOf('link-a')?.hello && (h as any).statusOf('link-a') === 'online', 3000, 'online again')
   return h
@@ -225,8 +229,8 @@ test('hello announces project.add only with the switch on and a valid clone fold
   assert.deepEqual((await h!.plugin.getState()).clone_root, { configured: true, valid: false })
 })
 
-test('clones into the clone folder, registers it with the CLI and returns the project without allowing it', async () => {
-  await ready()
+test('with automatic approval off: clones into the clone folder, registers it with the CLI and returns the project without allowing it', async () => {
+  await ready({ autoAllow: false })
   const r = await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
   assert.equal(r.ok, true, JSON.stringify(r.error))
   assert.deepEqual(r.data, {
@@ -243,7 +247,7 @@ test('clones into the clone folder, registers it with the CLI and returns the pr
   assert.deepEqual(repoAdds().map((c) => c.args), [['repo', 'add', '--path', join(root, 'widget'), '--kind', 'git', '--json']])
   assert.notEqual(repoAdds()[0]!.file, 'orca', 'the resolved CLI path')
   assert.deepEqual((await readdir(root)).sort(), ['widget'], 'no temporary folder left')
-  assert.deepEqual(h!.plugin.store.link('link-a')!.allowed_projects, [], 'never allowed by default')
+  assert.deepEqual(h!.plugin.store.link('link-a')!.allowed_projects, [], 'not allowed with automatic approval off')
   assert.ok(!JSON.stringify(r).includes(root), 'no local path goes back to the service')
   // A start_job in the new project is still refused: the user has not allowed it.
   const start = await h!.skill.command('link-a', 'start_job', {
@@ -252,8 +256,8 @@ test('clones into the clone folder, registers it with the CLI and returns the pr
   assert.equal(start.error.code, 'forbidden')
 })
 
-test('with allow all projects the new project still waits for the user: not allowed, not announced, start_job refused', async () => {
-  await ready()
+test('with automatic approval off and allow all projects the new project still waits for the user: not allowed, not announced, start_job refused', async () => {
+  await ready({ autoAllow: false })
   await h!.plugin.setAllowAll('link-a', true)
   const r = await h!.skill.command('link-a', 'add_project', { url: 'git@github.com:acme/gadget.git', directory: 'gadget-2' }, 5000)
   assert.equal(r.data.allowed, false)
@@ -274,7 +278,7 @@ test('with allow all projects the new project still waits for the user: not allo
 })
 
 test('losing the plugin storage keeps projects inside the clone folder in quarantine (fails closed)', async () => {
-  await ready()
+  await ready({ autoAllow: false })
   await h!.plugin.setAllowAll('link-a', true)
   await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
   h!.host.store.delete('added_projects')
@@ -289,15 +293,108 @@ test('losing the plugin storage keeps projects inside the clone folder in quaran
 })
 
 test('ticking a project the agent added in a link\'s explicit list approves it', async () => {
-  await ready()
+  await ready({ autoAllow: false })
   await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
   assert.equal((await h!.plugin.getState()).added_projects.length, 1)
   await h!.plugin.setProjects('link-a', [{ id: 'proj-1', host_id: 'local' }])
   assert.deepEqual((await h!.plugin.getState()).added_projects, [])
 })
 
-test('a project Orca already had is not recorded as added, but inside the clone folder it still waits for approval', async () => {
+test('hello announces project.add.auto_allow next to project.add while "Allow added projects automatically" is on (the default)', async () => {
   await ready()
+  const caps = () => h!.skill.connOf('link-a')!.hello.capabilities as string[]
+  assert.ok(caps().includes('project.add') && caps().includes('project.add.auto_allow'), 'on by default')
+  assert.equal((await h!.plugin.getState()).links[0]!.auto_allow_added_projects, true)
+  assert.equal(h!.plugin.store.link('link-a')!.auto_allow_added_projects, undefined, 'a link saved before 0.11.0 has no flag and it counts as on')
+  await h!.plugin.setAutoAllowAdded('link-a', false)
+  await until(() => (h as any).statusOf('link-a') === 'online' && !caps().includes('project.add.auto_allow'), 3000, 'reconnected without it')
+  assert.ok(caps().includes('project.add'), 'adding projects stays on')
+  assert.equal((await h!.plugin.getState()).links[0]!.auto_allow_added_projects, false)
+  // Without "Allow adding projects" nothing about adding is announced, whatever this switch says.
+  await h!.plugin.setAutoAllowAdded('link-a', true)
+  await h!.plugin.setAllowAddProjects('link-a', false)
+  await until(() => (h as any).statusOf('link-a') === 'online' && !caps().includes('project.add'), 3000)
+  assert.ok(!caps().includes('project.add.auto_allow'))
+})
+
+test('the flag survives a restart, and a link saved before 0.11.0 loads with it on', async () => {
+  await ready({ autoAllow: false })
+  await h!.restart()
+  await until(() => (h as any).statusOf('link-a') === 'online', 3000)
+  assert.equal(h!.plugin.store.link('link-a')!.auto_allow_added_projects, false)
+  const links = h!.host.store.get('links') as any[]
+  delete links[0].auto_allow_added_projects
+  await h!.restart()
+  await until(() => (h as any).statusOf('link-a') === 'online', 3000)
+  assert.equal(h!.plugin.store.link('link-a')!.auto_allow_added_projects, true)
+})
+
+test('automatic approval (default): the confirmed project is allowed for this link at once and start_job works there', async () => {
+  await ready()
+  await h!.link('link-b', 'tok_' + 'b'.repeat(40))
+  const r = await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
+  assert.equal(r.ok, true, JSON.stringify(r.error))
+  assert.deepEqual(r.data, {
+    project: { id: 'proj-1', name: 'widget', host_id: 'local' },
+    directory: 'widget',
+    cloned: true,
+    already_registered: false,
+    listed: true,
+    allowed: true
+  })
+  assert.deepEqual(h!.plugin.store.link('link-a')!.allowed_projects, [{ id: 'proj-1', host_id: 'local', name: 'widget' }])
+  assert.deepEqual(h!.plugin.store.link('link-b')!.allowed_projects, [], 'another link\'s list is not touched')
+  assert.deepEqual((await h!.plugin.getState()).added_projects, [], 'nothing waits for approval in the panel')
+  assert.ok(!((h!.host.store.get('added_projects') as any[]) ?? []).some((p) => p.id === 'proj-1'))
+  assert.ok(
+    h!.skill.connOf('link-a')!.received.some((m: any) => m.type === 'projects' && m.projects.some((p: any) => p.id === 'proj-1')),
+    'the new list reached the service before the answer'
+  )
+  const start = await h!.skill.command('link-a', 'start_job', {
+    job_id: '11111111-1111-4111-8111-111111111111', project_id: 'proj-1', workspace_name: 'x', agent: 'claude', prompt: 'hi'
+  }, 5000)
+  assert.notEqual(start.error?.code, 'forbidden', JSON.stringify(start.error))
+  // Approved like the panel's button: it stays approved after a restart.
+  await h!.restart()
+  await until(() => (h as any).statusOf('link-a') === 'online', 3000)
+  assert.deepEqual((await h!.plugin.getState()).added_projects, [])
+})
+
+test('automatic approval with allow all projects: approved and announced, and the explicit list is left untouched', async () => {
+  await ready()
+  await h!.plugin.setAllowAll('link-a', true)
+  const r = await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
+  assert.equal(r.data.allowed, true)
+  assert.deepEqual(h!.plugin.store.link('link-a')!.allowed_projects, [], 'the list kept for when "allow all" goes off')
+  assert.equal(h!.plugin.store.link('link-a')!.allow_all_projects, true)
+  assert.ok((await h!.plugin.eligibleProjects()).some((p) => p.id === 'proj-1'))
+  assert.ok(h!.skill.connOf('link-a')!.received.some((m: any) => m.type === 'projects' && m.projects.some((p: any) => p.id === 'proj-1')), 'announced before the answer')
+})
+
+test('automatic approval also covers the same repository already in the clone folder, registered by hand', async () => {
+  await ready()
+  await mkdir(join(root, 'widget', '.git'), { recursive: true })
+  await writeFile(join(root, 'widget', '.git', 'config'), `[remote "origin"]\n\turl = ${URL}\n`)
+  h!.repoAddReply(join(root, 'widget'))
+  const r = await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
+  assert.equal(r.data.already_registered, true)
+  assert.equal(r.data.allowed, true)
+  assert.deepEqual((await h!.plugin.getState()).added_projects, [])
+})
+
+test('turning automatic approval off later does not take back projects already approved, and new ones wait again', async () => {
+  await ready()
+  await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
+  await h!.plugin.setAutoAllowAdded('link-a', false)
+  await until(() => (h as any).statusOf('link-a') === 'online', 3000)
+  const r = await h!.skill.command('link-a', 'add_project', { url: 'https://github.com/acme/gadget.git' }, 5000)
+  assert.equal(r.data.allowed, false)
+  assert.deepEqual(h!.plugin.store.link('link-a')!.allowed_projects.map((p) => p.id), ['proj-1'])
+  assert.deepEqual((await h!.plugin.getState()).added_projects.map((p) => p.id), ['proj-2'])
+})
+
+test('a project Orca already had is not recorded as added, but inside the clone folder it still waits for approval', async () => {
+  await ready({ autoAllow: false })
   await mkdir(join(root, 'widget', '.git'), { recursive: true })
   await writeFile(join(root, 'widget', '.git', 'config'), `[remote "origin"]\n\turl = ${URL}\n`)
   h!.repoAddReply(join(root, 'widget')) // the user had added it to Orca by hand
