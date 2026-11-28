@@ -393,6 +393,17 @@ test('turning automatic approval off later does not take back projects already a
   assert.deepEqual((await h!.plugin.getState()).added_projects.map((p) => p.id), ['proj-2'])
 })
 
+test('a project still in quarantine from a link with automatic approval off is not approved by another link adding it again', async () => {
+  await ready({ autoAllow: false })
+  await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
+  await h!.plugin.setAutoAllowAdded('link-a', true)
+  await until(() => (h as any).statusOf('link-a') === 'online', 3000)
+  const r = await h!.skill.command('link-a', 'add_project', { url: URL }, 5000)
+  assert.equal(r.data.cloned, false)
+  assert.equal(r.data.allowed, false)
+  assert.deepEqual((await h!.plugin.getState()).added_projects.map((p) => p.id), ['proj-1'], 'still waits for the user in the panel')
+})
+
 test('a project Orca already had is not recorded as added, but inside the clone folder it still waits for approval', async () => {
   await ready({ autoAllow: false })
   await mkdir(join(root, 'widget', '.git'), { recursive: true })

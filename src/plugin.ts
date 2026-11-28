@@ -740,7 +740,10 @@ export class Plugin {
       // "Allow added projects automatically" (on by default): the user confirmed this very repository in the card, so
       // it is approved like the panel's "Allow" button, and ticked in this link's explicit list when "allow all
       // projects" is off (that list is left untouched while it is on). Only this link's list changes.
-      const autoAllow = link.auto_allow_added_projects !== false
+      // A project still waiting in the quarantine that this call did not clone (another link, with the switch off, added
+      // it) keeps waiting: the approval is global, so it stays the user's decision in the panel.
+      const pendingBefore = this.quarantine.some((q) => q.id === project.id && q.host_id === project.host_id)
+      const autoAllow = link.auto_allow_added_projects !== false && (cloned || !pendingBefore)
       if (autoAllow) {
         this.approve({ id: project.id, host_id: project.host_id })
         await this.saveQuarantine()
