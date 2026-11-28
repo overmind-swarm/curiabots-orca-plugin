@@ -1,6 +1,7 @@
 // Runs the real worker entry over Orca's own mock host.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../../src/worker.ts'
+import { PLUGIN_VERSION } from '../../src/version.ts'
 
 test('activates, answers the panel, and asks Orca for nothing it was not granted', async () => {
   const host = mockHost({
@@ -15,7 +16,7 @@ test('activates, answers the panel, and asks Orca for nothing it was not granted
   const state: any = await worker.request('state.get')
   assert.equal(state.protection, 'os-keyring')
   assert.deepEqual(state.links, [])
-  assert.equal(state.plugin_version, '0.2.0')
+  assert.equal(state.plugin_version, PLUGIN_VERSION)
   const projects: any = await worker.request('projects.list')
   assert.deepEqual(projects.projects, [{ id: 'p1', name: 'One', host_id: 'local', path: '/x', hidden: false }])
   assert.deepEqual((await worker.request('link.pair', { code: 'bad!code' })) as any, { ok: false, error: 'bad_input' })

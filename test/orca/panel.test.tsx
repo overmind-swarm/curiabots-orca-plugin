@@ -13,6 +13,8 @@ const base = {
   allow_without_keyring: false,
   token_without_keyring: false,
   cli: { available: true, path: '/x/orca' },
+  clone_root: { configured: false, valid: false },
+  added_projects: [] as any[],
   service_url: 'https://api.curiabots.com/skills/orca',
   service_url_valid: true,
   installation: '0f0f0f0f',
@@ -22,7 +24,7 @@ const base = {
 }
 const link = {
   link_id: 'l1', bot_label: 'T.A.R.S.', host_label: 'laptop', status: 'online', last_error: null,
-  active_jobs: 2, projects: [{ id: 'p1', host_id: 'local', name: 'One' }], allow_all_projects: false, link_name: null,
+  active_jobs: 2, projects: [{ id: 'p1', host_id: 'local', name: 'One' }], allow_all_projects: false, allow_add_projects: false, link_name: null,
   token_in_storage: false
 }
 const projects = [
