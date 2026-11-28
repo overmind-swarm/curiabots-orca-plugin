@@ -1,6 +1,6 @@
 // Jobs: the five commands of the contract, strictly scoped to the link that started each job, and
 // the stabilised job.status events that come from Orca's agent status changes.
-import type { OrcaCli, WorktreeInfo } from './cli.ts'
+import type { OrcaCli, OrphanState, WorktreeInfo } from './cli.ts'
 import { M } from './methods.ts'
 import type { HostPort } from './host.ts'
 import { logLine } from './host.ts'
@@ -90,6 +90,9 @@ function mapHostError(error: unknown): CommandResult {
     case 'failed':
     case 'in_progress':
       return fail(code, message)
+    // An unregistered worktree outside `remove_workspace`'s own handling.
+    case 'orphaned':
+      return fail('failed', message)
     default:
       return fail('internal', message)
   }
@@ -658,6 +661,13 @@ export class JobManager {
     const refusedStop = await stopAgent()
     if (refusedStop) return refusedStop
     const branch = entry.branch ? entry.branch.replace(/^refs\/heads\//, '') : undefined
+    // The worktree had already left Git: its leftover folder (`orphan`) or only Orca's records (`gone`) are removed
+    // now. The branch is untouched: Orca keeps it for an unregistered worktree.
+    const finish = (orphan: OrphanState): Promise<CommandResult> => {
+      this.log('remove_workspace.done', { ...base, orphan, branch_deleted: false })
+      const data = orphan === 'orphan' ? { removed: true, branch_deleted: false, orphan_cleaned: true } : { removed: true, branch_deleted: false, already_gone: true }
+      return this.finishRemoved(job, { ok: true, data })
+    }
     try {
       const out = await this.d.cli.worktreeRemove(entry.id, force)
       const kept = out.preservedBranch !== null
@@ -669,10 +679,49 @@ export class JobManager {
       return this.finishRemoved(job, { ok: true, data })
     } catch (error) {
       if (errorCode(error) === 'not_found') return this.finishRemoved(job, goneData())
+      if (errorCode(error) === 'orphaned') return this.removeOrphan(base, job, entry, finish, keepStopped)
       const cliCode = (error as { cliCode?: unknown }).cliCode
       this.log('remove_workspace.failed', { ...base, error_code: errorCode(error), cli_code: typeof cliCode === 'string' ? cliCode : undefined })
       return keepStopped(mapHostError(error))
     }
+  }
+
+  /**
+   * Git no longer registers the job's worktree but Orca still lists it, with or without a leftover folder (an
+   * earlier removal that could not finish, a `git worktree prune`...). There is nothing left for Git to protect, so
+   * the user's delete must not get stuck: once this computer proves the folder is that worktree's leftover and
+   * nothing else, Orca is asked again with `--force`, which for an unregistered worktree deletes only the leftover
+   * folder (after its own checks) and its records, never the branch. Anything unproven deletes nothing.
+   */
+  private async removeOrphan(
+    base: Record<string, unknown>,
+    job: JobRecord,
+    entry: WorktreeInfo,
+    finish: (orphan: OrphanState) => Promise<CommandResult>,
+    keepStopped: (result: CommandResult) => Promise<CommandResult>
+  ): Promise<CommandResult> {
+    const state: OrphanState = entry.path ? await this.d.cli.worktreeOrphanState(entry.id, entry.path) : 'unsafe'
+    if (state === 'unsafe') {
+      this.log('remove_workspace.refused', { ...base, reason: 'orphan_unproven' })
+      return keepStopped(
+        fail('failed', 'the job\'s worktree is no longer registered with Git and its folder could not be proven to be that worktree: nothing was deleted')
+      )
+    }
+    try {
+      await this.d.cli.worktreeRemove(entry.id, true)
+    } catch (error) {
+      if (errorCode(error) === 'not_found') return finish(state)
+      const cliCode = (error as { cliCode?: unknown }).cliCode
+      this.log('remove_workspace.failed', { ...base, orphan: state, error_code: errorCode(error), cli_code: typeof cliCode === 'string' ? cliCode : undefined })
+      if (errorCode(error) === 'orphaned') {
+        // Orca proved and tried, but the folder is still there: files it cannot delete (another owner, in use...).
+        return keepStopped(
+          fail('failed', 'the job\'s worktree is no longer registered with Git, but Orca could not delete its leftover folder (some files may belong to another user or be in use); delete that folder by hand and delete the job again')
+        )
+      }
+      return keepStopped(mapHostError(error))
+    }
+    return finish(state)
   }
 
   private async finishRemoved(job: JobRecord, result: CommandResult): Promise<CommandResult> {

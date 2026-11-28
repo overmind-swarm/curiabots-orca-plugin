@@ -269,3 +269,117 @@ test('while a removal is in progress the vanishing worktree is never reported as
   await new Promise((res) => setTimeout(res, 100))
   assert.deepEqual(events().filter((e) => e.kind === 'job.gone').map((e) => e.reason), ['removed_by_user'])
 })
+
+// ---- a worktree Git no longer registers (dev: «Worktree is no longer registered with Git but its directory remains») ----
+
+const ORPHAN_DIR = 'Worktree is no longer registered with Git but its directory remains.'
+const ORPHAN_GONE = 'Worktree is no longer registered with Git and its directory is already gone.'
+const orphanReply = (message: string) => ({ ok: false as const, error: { code: 'runtime_error', message } })
+/** Orca refuses the orphan without `--force` and removes it with `--force` (its semantics in 1.4.277). */
+const orcaOrphan = (message: string, forced: Harness['rmReply'] = { ok: true, result: { removed: true } }) =>
+  (args: string[]) => (args.includes('--force') ? (typeof forced === 'function' ? forced(args) : forced) : orphanReply(message))
+/** The leftover of `/wt/ws-1` on disk: its `.git` file points to `/work/one/.git/worktrees/ws-1`, which Git dropped. */
+function leftover(path = '/wt/ws-1', gitdir = '/work/one/.git/worktrees/ws-1') {
+  h.disk.set(path, 'dir')
+  h.disk.set(`${path}/.git`, { text: `gitdir: ${gitdir}\n` })
+  h.disk.set('/work/one/.git', 'dir')
+  h.disk.set('/work/one/.git/worktrees', 'dir')
+}
+
+test('an unregistered worktree whose folder remains: proven on disk, removed with --force, the branch kept, job.gone', async () => {
+  await oneJob()
+  leftover()
+  h.rmReply = orcaOrphan(ORPHAN_DIR)
+  const r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(r.data, { removed: true, branch_deleted: false, orphan_cleaned: true })
+  assert.deepEqual(rmCalls().map((c) => c.args), [
+    ['worktree', 'rm', '--worktree', 'id:repo-1::/wt/ws-1', '--delete-branch', '--json'],
+    ['worktree', 'rm', '--worktree', 'id:repo-1::/wt/ws-1', '--delete-branch', '--force', '--json']
+  ])
+  await until(() => events().some((e) => e.kind === 'job.gone'))
+  assert.deepEqual(events().filter((e) => e.kind === 'job.gone').map((e) => e.reason), ['removed_by_user'])
+  assert.equal(h.plugin.store.jobsOf('link-a')[JOB1]!.phase, 'gone')
+  // again: a success that runs nothing
+  const again = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+  assert.equal(again.ok, true)
+})
+
+test('an unregistered worktree whose folder is already gone: only Orca\'s records are left, removed with --force (already_gone)', async () => {
+  await oneJob()
+  h.rmReply = orcaOrphan(ORPHAN_GONE)
+  const r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+  assert.deepEqual(r.data, { removed: true, branch_deleted: false, already_gone: true })
+  assert.equal(rmCalls().length, 2)
+  assert.equal(rmCalls()[1]!.args.includes('--force'), true)
+  assert.equal(h.plugin.store.jobsOf('link-a')[JOB1]!.phase, 'gone')
+})
+
+test('an orphan folder that cannot be proven to be the job\'s worktree is never deleted: failed, no --force, job not gone', async () => {
+  const cases: [string, () => void][] = [
+    ['the folder is a symlink', () => { leftover(); h.disk.set('/wt/ws-1', 'link') }],
+    ['the folder is a file', () => { leftover(); h.disk.set('/wt/ws-1', { text: 'x' }) }],
+    ['.git is a directory (a repository of its own)', () => { leftover(); h.disk.set('/wt/ws-1/.git', 'dir') }],
+    ['.git is a symlink', () => { leftover(); h.disk.set('/wt/ws-1/.git', 'link') }],
+    ['no .git file', () => { leftover(); h.disk.delete('/wt/ws-1/.git') }],
+    ['.git is not a gitdir pointer', () => { leftover(); h.disk.set('/wt/ws-1/.git', { text: 'hello' }) }],
+    ['Git still registers it', () => { leftover(); h.disk.set('/work/one/.git/worktrees/ws-1', 'dir') }],
+    ['the gitdir is not <repo>/.git/worktrees/<name>', () => leftover('/wt/ws-1', '/work/one/.git/modules/ws-1')],
+    ['the gitdir is inside the folder', () => { leftover('/wt/ws-1', '/wt/ws-1/.git/worktrees/x'); h.disk.set('/wt/ws-1/.git', { text: 'gitdir: /wt/ws-1/.git/worktrees/x' }) }],
+    ['the folder is the repository itself', () => { leftover('/work/one', '/work/one/.git/worktrees/ws-1') }],
+    ['the repository is gone', () => { leftover(); h.disk.delete('/work/one/.git') }]
+  ]
+  for (const [name, arrange] of cases) {
+    await h?.stop()
+    await oneJob()
+    arrange()
+    if (name === 'the folder is the repository itself') {
+      h.worktreeShow = (sel) => ({ id: 'repo-1::/work/one', identity: { key: sel.slice('identity:'.length) }, isMainWorktree: false, branch: null, path: '/work/one' })
+    }
+    h.rmReply = orcaOrphan(ORPHAN_DIR)
+    const r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+    assert.equal(r.ok, false, name)
+    assert.equal(r.error.code, 'failed', name)
+    assert.match(r.error.message, /nothing was deleted/, name)
+    assert.equal(rmCalls().length, 1, `${name}: no --force`)
+    assert.equal(h.plugin.store.jobsOf('link-a')[JOB1]!.phase, 'stopped', name)
+    assert.equal(events().some((e) => e.kind === 'job.gone'), false, name)
+  }
+})
+
+test('an orphan whose Orca path does not match its exact id, or without a path, is not deleted', async () => {
+  for (const w of [
+    { id: 'repo-1::/wt/other', path: '/wt/ws-1' },
+    { id: 'repo-1::/wt/ws-1', path: undefined }
+  ]) {
+    await h?.stop()
+    await oneJob()
+    leftover()
+    h.worktreeShow = (sel) => ({ ...w, identity: { key: sel.slice('identity:'.length) }, isMainWorktree: false, branch: null })
+    h.rmReply = orcaOrphan(ORPHAN_DIR)
+    const r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+    assert.equal(r.error.code, 'failed', JSON.stringify(w))
+    assert.equal(rmCalls().filter((c) => c.args.includes('--force')).length, 0)
+  }
+})
+
+test('an orphan folder Orca cannot finish deleting (files of another owner): failed with what to do, the job not gone', async () => {
+  await oneJob()
+  leftover()
+  h.rmReply = orcaOrphan(ORPHAN_DIR, orphanReply(ORPHAN_DIR))
+  const r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+  assert.equal(r.error.code, 'failed')
+  assert.match(r.error.message, /delete that folder by hand/)
+  assert.doesNotMatch(JSON.stringify(r), /\/wt\/ws-1|\/work\/one/, 'local paths stay on this computer')
+  assert.equal(rmCalls().length, 2)
+  assert.equal(h.plugin.store.jobsOf('link-a')[JOB1]!.phase, 'stopped')
+  await until(() => events().some((e) => e.state === 'stopped'))
+  assert.equal(events().some((e) => e.kind === 'job.gone'), false)
+
+  // once the folder is gone, deleting again finishes the job
+  h.disk.clear()
+  h.rmReply = orcaOrphan(ORPHAN_GONE)
+  const again = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+  assert.equal(again.data.already_gone, true)
+  await until(() => events().some((e) => e.kind === 'job.gone'))
+})

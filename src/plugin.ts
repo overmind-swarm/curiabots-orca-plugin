@@ -1,7 +1,7 @@
 // The connector itself: links, their sockets, pairing, and what the panel and status bar show.
 // worker.ts is the thin Orca-facing shell around this class.
 import { OrcaCli } from './cli.ts'
-import type { ExecFn } from './cli.ts'
+import type { ExecFn, FsPort } from './cli.ts'
 import { cloneInto, defaultGit, directoryFor, insideRoot, inspectDestination, parseGitUrl, resolveRoot } from './addProject.ts'
 import type { AddFailure, GitFn } from './addProject.ts'
 import type { CommandResult } from './link.ts'
@@ -39,6 +39,8 @@ export interface PluginDeps {
   newSocket: (url: string) => SocketLike
   fetchFn: typeof fetch
   exec?: ExecFn
+  /** What the orphan-worktree check reads from disk; tests replace it. */
+  fs?: FsPort
   /** Runs git (clone only); tests replace it. */
   git?: GitFn
   timing: Timing
@@ -145,7 +147,8 @@ export class Plugin {
       d.exec,
       d.now,
       undefined,
-      (info) => logLine(d.host, 'cli.probe_failed', { ...info })
+      (info) => logLine(d.host, 'cli.probe_failed', { ...info }),
+      d.fs
     )
     this.jobs = new JobManager({
       host: d.host,

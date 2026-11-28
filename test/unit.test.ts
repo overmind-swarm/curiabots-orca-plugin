@@ -181,6 +181,10 @@ test('worktree CLI errors map to the contract without leaking file names or goin
   assert.equal(code('runtime_unavailable', ''), 'orca_unavailable')
   assert.equal(code('brand_new_code', 'text'), 'failed')
   assert.equal(code(null, ''), 'internal')
+  // a worktree Git no longer registers, whatever the CLI code: handled by remove_workspace, never `failed` at once
+  assert.equal(code('runtime_error', 'Worktree is no longer registered with Git but its directory remains.'), 'orphaned')
+  assert.equal(code(null, 'Worktree is no longer registered with Git and its directory is already gone.'), 'orphaned')
+  assert.equal(code('runtime_error', 'Worktree is no longer registered with Git but its directory remains. And more'), 'failed')
 })
 
 test('welcome and limits keep max_jobs 0 (no limit) and drop what is not a whole number from 0', () => {
