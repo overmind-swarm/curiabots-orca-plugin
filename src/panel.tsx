@@ -225,15 +225,8 @@ function addProjectsSection(link: LinkView, t: ReturnType<typeof strings>) {
         disabled={!link.allow_add_projects && !root.valid}
         onChange={(on: boolean) => void setAllowAdd(link, on)}
       />
-      {!root.valid ? (
-        <Text muted size="xs">{root.configured ? t.allowAddBadRoot : t.allowAddNoRoot}</Text>
-      ) : link.allow_add_projects ? (
-        <Callout tone="warning" title={t.allowAddWarningTitle}>
-          <Text size="xs">{t.allowAddWarning}</Text>
-        </Callout>
-      ) : (
-        <Text muted size="xs">{t.allowAddHelp}</Text>
-      )}
+      {/* One neutral, informative text next to the switch, on or off: what adding a project does. */}
+      <Text muted size="xs">{!root.valid ? (root.configured ? t.allowAddBadRoot : t.allowAddNoRoot) : t.allowAddHelp}</Text>
     </Stack>
   )
 }
@@ -271,7 +264,7 @@ export default function Panel() {
       ) : null}
 
       {s !== null && s.added_projects.length > 0 ? (
-        <Callout tone="warning" title={t.addedTitle}>
+        <Callout tone="neutral" title={t.addedTitle}>
           <Stack gap="xs">
             <Text size="xs">{t.addedBody}</Text>
             {s.added_projects.map((p) => (
