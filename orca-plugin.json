@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "curiabots",
   "name": "CuriaBots",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Connects Orca to a CuriaBots agent: send work to Orca, with or without an issue, and follow what its agents do.",
   "icon": "assets/icon.png",
   "cover": { "path": "assets/cover.jpg", "alt": "CuriaBots robot logo next to the title CuriaBots para Orca and a one-line description of the connector" },
@@ -48,7 +48,7 @@
       {
         "key": "cloneRoot",
         "title": "Clone folder for new projects (optional)",
-        "description": "Absolute path of an existing folder. Only if you turn on \"Allow adding projects\" for a link: your agent may then ask to clone a Git repository (https or ssh) into a new folder inside this one and add it to Orca, always after you confirm in CuriaBots. Empty = adding projects is off for every link.",
+        "description": "Absolute path of an existing folder. With \"Allow adding projects\" on for a link, your agent can ask to add a Git repository to this Orca: when you confirm in CuriaBots, it is cloned into a new folder here and added to Orca. Cloning uses Git and the credentials set up on this computer. To work in it, allow it from the project settings. Empty: adding projects is off.",
         "type": "string",
         "default": "",
         "maxLength": 500
