@@ -1,8 +1,9 @@
 // The Orca CLI, used only for `send`: the plugin API's terminal.sendText cannot reach terminals
 // outside the active worktree. Always execFile (no shell), never with ELECTRON_RUN_AS_NODE.
 import { execFile } from 'node:child_process'
+import { lstat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import type { AgentUsage, UsageWindow } from './wire.ts'
 
 export const CLI_TIMEOUT_MS = 30_000
@@ -29,6 +30,26 @@ export interface WorktreeInfo {
   /** Absolute path of the checkout, or null when Orca does not give one. */
   path: string | null
 }
+
+/** The little of the file system the orphan check reads (lstat and a small text file); tests replace it. */
+export interface FsPort {
+  lstat(path: string): Promise<{ isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean }>
+  readText(path: string): Promise<string>
+}
+
+export const defaultFs: FsPort = {
+  lstat: (path) => lstat(path),
+  readText: async (path) => (await readFile(path, 'utf8')).slice(0, 8192)
+}
+
+/**
+ * What the orphan check concluded about a worktree folder Orca says Git no longer registers:
+ * - `orphan`: the folder is the leftover of exactly this worktree (its `.git` file points into
+ *   `<repo>/.git/worktrees/<name>`, that entry is gone and the repository's `.git` is still there);
+ * - `gone`: there is no folder at all (only Orca's own records are left);
+ * - `unsafe`: anything else; nothing may be deleted.
+ */
+export type OrphanState = 'orphan' | 'gone' | 'unsafe'
 
 /** Why one CLI candidate was not usable (logged by the plugin; no paths, no output). */
 export interface ProbeFailure {
@@ -151,19 +172,22 @@ export class OrcaCli {
   private platform: string
 
   private onProbeFailed: (info: ProbeFailure) => void
+  private fs: FsPort
 
   constructor(
     configuredPath: () => Promise<string | undefined>,
     exec: ExecFn = defaultExec,
     now: () => number = Date.now,
     platform: string = process.platform,
-    onProbeFailed: (info: ProbeFailure) => void = () => {}
+    onProbeFailed: (info: ProbeFailure) => void = () => {},
+    fs: FsPort = defaultFs
   ) {
     this.configuredPath = configuredPath
     this.exec = exec
     this.now = now
     this.platform = platform
     this.onProbeFailed = onProbeFailed
+    this.fs = fs
   }
 
   private inflight: Promise<CliInfo | null> | null = null
@@ -340,9 +364,10 @@ export class OrcaCli {
    * files: normalised to `has_changes`, without the file names), and `--delete-branch` keeps a branch
    * Orca cannot prove integrated and says so with `preservedBranch`. `not_found` when the worktree is gone.
    */
-  async worktreeRemove(worktreeId: string, force: boolean): Promise<{ preservedBranch: string | null }> {
+  async worktreeRemove(worktreeId: string, force: boolean, deleteBranch = true): Promise<{ preservedBranch: string | null }> {
     if (!WORKTREE_ID.test(worktreeId)) throw cliError('internal', 'bad worktree id')
-    const args = ['worktree', 'rm', '--worktree', `id:${worktreeId}`, '--delete-branch']
+    const args = ['worktree', 'rm', '--worktree', `id:${worktreeId}`]
+    if (deleteBranch) args.push('--delete-branch')
     if (force) args.push('--force')
     args.push('--json')
     const parsed = (await this.runJson(args, WORKTREE_RM_TIMEOUT_MS)) as { result?: { preservedBranch?: { branchName?: unknown } } }
@@ -351,6 +376,55 @@ export class OrcaCli {
       return { preservedBranch: typeof kept.branchName === 'string' && kept.branchName ? kept.branchName : '' }
     }
     return { preservedBranch: null }
+  }
+
+  /**
+   * Checks, on this computer and before anything is deleted, that the folder of a worktree Orca says Git no longer
+   * registers is that worktree's leftover and nothing else (see `OrphanState`). `worktreeId` is Orca's exact id
+   * (`<repo-id>::<path>`): its path must be `path`, so the folder is the one of the job's own worktree.
+   */
+  async worktreeOrphanState(worktreeId: string, path: string): Promise<OrphanState> {
+    // eslint-disable-next-line no-control-regex
+    if (!path.startsWith('/') || path.endsWith('/') || /[\u0000-\u001f\u007f]/.test(path) || normalize(path) !== path) return 'unsafe'
+    if (!WORKTREE_ID.test(worktreeId) || !worktreeId.endsWith(`::${path}`)) return 'unsafe'
+    // Never a root, a top-level folder or the home folder itself.
+    if (path.split('/').filter(Boolean).length < 2 || path === homedir()) return 'unsafe'
+    const missing = (error: unknown) => {
+      const code = (error as { code?: unknown })?.code
+      return code === 'ENOENT' || code === 'ENOTDIR'
+    }
+    try {
+      const st = await this.fs.lstat(path)
+      if (st.isSymbolicLink() || !st.isDirectory()) return 'unsafe'
+    } catch (error) {
+      return missing(error) ? 'gone' : 'unsafe'
+    }
+    try {
+      // The worktree's `.git` is a plain file (a directory would be a repository of its own).
+      const gitFile = join(path, '.git')
+      const st = await this.fs.lstat(gitFile)
+      if (st.isSymbolicLink() || !st.isFile()) return 'unsafe'
+      const line = (await this.fs.readText(gitFile)).split(/\r?\n/, 1)[0]!.trim()
+      const m = /^gitdir:\s*(.+)$/i.exec(line)
+      if (!m) return 'unsafe'
+      const gitdir = resolve(path, m[1]!.trim())
+      // `<repo>/.git/worktrees/<name>`, outside the folder being deleted.
+      const worktrees = dirname(gitdir)
+      const repoGit = dirname(worktrees)
+      if (basename(worktrees) !== 'worktrees' || basename(repoGit) !== '.git' || !basename(gitdir)) return 'unsafe'
+      if (gitdir.startsWith(path + '/') || dirname(repoGit) === path) return 'unsafe'
+      // The repository is still there...
+      if (!(await this.fs.lstat(repoGit)).isDirectory()) return 'unsafe'
+      // ...and its entry for this worktree is not: Git really no longer registers it.
+      try {
+        await this.fs.lstat(gitdir)
+        return 'unsafe'
+      } catch (error) {
+        return missing(error) ? 'orphan' : 'unsafe'
+      }
+    } catch {
+      return 'unsafe'
+    }
   }
 
   /**
@@ -494,10 +568,19 @@ const DIRTY = /^Failed to delete worktree at [\s\S]*?\. ([ MADRCUT?!]{1,2} \S[^\
 const scrub = (text: string, max: number): string =>
   text.replace(/(?:[A-Za-z]:\\|\/)[^\s'"]+/g, '<path>').replace(/\s+/g, ' ').trim().slice(0, max)
 
+// What `orca worktree rm` (Orca 1.4.277) says, without `--force`, for a worktree Git no longer registers: its folder
+// is still there, or it is gone and only Orca's records are left. Orca removes either with `--force` (and then never
+// touches the branch) after proving the folder is that worktree's leftover.
+const ORPHANED = /^Worktree is no longer registered with Git (?:but its directory remains|and its directory is already gone)\.?$/
+
 /** Error mapping of the worktree commands: never a mute `internal`. */
 export function worktreeFailure(cliCode: string | null, message: string): Error {
   const done = (code: string, text: string) => Object.assign(cliError(code, text), { cliCode: cliCode ?? undefined })
   if (cliCode === 'selector_not_found') return done('not_found', 'the worktree no longer exists in Orca')
+  if (ORPHANED.test(message.trim())) {
+    // Internal to the plugin: `remove_workspace` handles it, anything else reports it as `failed`.
+    return done('orphaned', 'the worktree is no longer registered with Git, but Orca still lists it')
+  }
   if (cliCode === 'runtime_error') {
     const dirty = DIRTY.exec(message)
     if (dirty) {

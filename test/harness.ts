@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { ExecFn } from '../src/cli.ts'
+import type { ExecFn, FsPort } from '../src/cli.ts'
 import type { GitFn } from '../src/addProject.ts'
 import { Plugin } from '../src/plugin.ts'
 import type { PanelState } from '../src/plugin.ts'
@@ -15,6 +15,8 @@ export const FAST = {
   backoffCapMs: 80,
   projectsPollMs: 3_600_000
 }
+
+type RmReply = { ok: true; result: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }
 
 export interface Harness {
   skill: FakeSkill
@@ -36,10 +38,12 @@ export interface Harness {
   installedAgents: string[] | null
   /** `orca worktree show`: given the selector, the worktree Orca resolves (null = selector_not_found). */
   worktreeShow: (selector: string) => Record<string, unknown> | null
-  /** `orca worktree rm`: what the CLI answers (a JSON failure is thrown like the real non-zero exit). */
-  rmReply: { ok: true; result: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }
+  /** `orca worktree rm`: what the CLI answers (a JSON failure is thrown like the real non-zero exit), or a function of its args. */
+  rmReply: RmReply | ((args: string[]) => RmReply)
   /** `orca repo add --path <p>`: what the CLI answers (a JSON failure is thrown like the real non-zero exit). */
   repoAddReply: (path: string) => { ok: true; result: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }
+  /** What the orphan-worktree check sees on disk: a folder, a text file or a symlink per path (absent = ENOENT). */
+  disk: Map<string, 'dir' | 'link' | { text: string }>
   /** Every git run (add_project's clone), and what it does: by default it fails, so no test clones by accident. */
   gitCalls: string[][]
   git: GitFn
@@ -126,10 +130,11 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
       return { stdout: JSON.stringify({ ok: true, result: { worktree: w } }), stderr: '' }
     }
     if (args[0] === 'worktree' && args[1] === 'rm') {
-      if (!h.rmReply.ok) {
-        throw Object.assign(new Error('Command failed'), { stdout: JSON.stringify(h.rmReply), stderr: '' })
+      const reply = typeof h.rmReply === 'function' ? h.rmReply(args) : h.rmReply
+      if (!reply.ok) {
+        throw Object.assign(new Error('Command failed'), { stdout: JSON.stringify(reply), stderr: '' })
       }
-      return { stdout: JSON.stringify(h.rmReply), stderr: '' }
+      return { stdout: JSON.stringify(reply), stderr: '' }
     }
     if (args[0] === 'repo' && args[1] === 'add') {
       const reply = h.repoAddReply(args[args.indexOf('--path') + 1]!)
@@ -144,6 +149,19 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
     h.gitCalls.push(args)
     return h.git(args, timeoutMs)
   }
+  const enoent = (path: string) => Object.assign(new Error(`ENOENT: no such file or directory, lstat '${path}'`), { code: 'ENOENT' })
+  const fs: FsPort = {
+    lstat: async (path) => {
+      const e = h.disk.get(path)
+      if (e === undefined) throw enoent(path)
+      return { isDirectory: () => e === 'dir', isFile: () => typeof e === 'object', isSymbolicLink: () => e === 'link' }
+    },
+    readText: async (path) => {
+      const e = h.disk.get(path)
+      if (typeof e !== 'object') throw enoent(path)
+      return e.text
+    }
+  }
   const states: PanelState[] = []
   const make = () =>
     new Plugin({
@@ -155,6 +173,7 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
       newSocket: (url) => new (globalThis as any).WebSocket(url),
       fetchFn: fetch,
       exec,
+      fs,
       git,
       timing: { ...FAST, ...options.timing },
       jobTiming: { stabilizeMs: options.stabilizeMs ?? 60, reconcileMs: 3_600_000, graceMs: 0 },
@@ -187,6 +206,7 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
     },
     rmReply: { ok: true, result: { removed: true, catalogVersion: { epoch: 'e', sequence: 1 } } },
     repoAddReply: (path) => ({ ok: true, result: { repo: { id: 'repo-new', path, displayName: path.split('/').pop(), kind: 'git' } } }),
+    disk: new Map(),
     gitCalls: [],
     git: async () => {
       throw Object.assign(new Error('git not faked in this test'), { stderr: 'fatal: not faked' })
