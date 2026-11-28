@@ -97,8 +97,39 @@ test('never a worktree other than the job\'s: a CLI that resolves a different id
   r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB2 })
   assert.equal(r.error.code, 'forbidden')
   assert.equal(rmCalls().length, 0)
-  // the agent was stopped but the worktree stays: the skill is told the job stopped
-  await until(() => events().filter((e) => e.state === 'stopped').length === 2)
+  // refused before anything is touched: both agents keep running
+  assert.equal(events().filter((e) => e.state === 'stopped').length, 0)
+  assert.equal(h.plugin.store.jobsOf('link-a')[JOB1]!.phase, 'running')
+  assert.equal(h.plugin.store.jobsOf('link-a')[JOB2]!.phase, 'running')
+})
+
+test('uncommitted changes seen by git without force: has_changes before stopping anything; the job stays as it was', async () => {
+  await oneJob()
+  h.gitStatus = '?? A.txt\n?? B.txt\n'
+  const r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+  assert.equal(r.error.code, 'has_changes')
+  assert.match(r.error.message, /nothing was removed or stopped/)
+  assert.doesNotMatch(JSON.stringify(r), /A\.txt/)
+  assert.equal(rmCalls().length, 0)
+  assert.equal(h.plugin.store.jobsOf('link-a')[JOB1]!.phase, 'running')
+  assert.equal(events().filter((e) => e.state === 'stopped').length, 0)
+  const git = h.execCalls.find((c) => c.file === 'git')!
+  assert.deepEqual(git.args.slice(2), ['-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal'])
+
+  // with force, git is not asked: the agent is stopped and the worktree removed
+  const forced = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1, force: true })
+  assert.equal(forced.ok, true, JSON.stringify(forced))
+  assert.equal(h.execCalls.filter((c) => c.file === 'git').length, 1)
+  assert.equal(rmCalls().length, 1)
+})
+
+test('when git cannot tell (missing, not a checkout), the removal keeps its old order: Orca refuses the changes', async () => {
+  await oneJob()
+  h.gitStatus = null
+  h.rmReply = { ok: false, error: { code: 'runtime_error', message: 'Failed to delete worktree at /wt/ws-1. ?? x.txt' } }
+  const r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
+  assert.equal(r.error.code, 'has_changes')
+  assert.equal(rmCalls().length, 1)
 })
 
 test('uncommitted changes without force: has_changes, nothing deleted, the stopped agent is reported and the job is not gone', async () => {
@@ -210,7 +241,7 @@ test('if the agent\'s terminal cannot be closed, nothing is removed and the job 
   h.closeFails = 'runtime_unavailable'
   const r = await h.skill.command('link-a', 'remove_workspace', { job_id: JOB1 })
   assert.equal(r.ok, false)
-  assert.equal(showCalls().length + rmCalls().length, 0)
+  assert.equal(rmCalls().length, 0)
   assert.equal(h.plugin.store.jobsOf('link-a')[JOB1]!.phase, 'running')
 })
 

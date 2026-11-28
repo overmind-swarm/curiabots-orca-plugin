@@ -25,6 +25,8 @@ export interface WorktreeInfo {
   isMain: boolean
   /** `refs/heads/<name>` or null (detached). */
   branch: string | null
+  /** Absolute path of the checkout, or null when Orca does not give one. */
+  path: string | null
 }
 
 /** Why one CLI candidate was not usable (logged by the plugin; no paths, no output). */
@@ -260,7 +262,27 @@ export class OrcaCli {
       id: w.id,
       identityKey: identity.key,
       isMain: w.isMainWorktree !== false, // anything but an explicit "not main" is treated as main
-      branch: typeof w.branch === 'string' ? w.branch : null
+      branch: typeof w.branch === 'string' ? w.branch : null,
+      path: typeof w.path === 'string' && w.path.startsWith('/') && !/[\u0000-\u001f\u007f]/.test(w.path) ? w.path : null
+    }
+  }
+
+  /**
+   * Whether a worktree has uncommitted changes (tracked or untracked), the same ones `worktree rm` refuses without
+   * `--force`: `git status --porcelain`, run without a shell and without repository hooks (`core.fsmonitor` off).
+   * Null when it cannot tell (no git, not a checkout, timeout): the caller then keeps its old order.
+   */
+  async worktreeHasChanges(path: string): Promise<boolean | null> {
+    if (!path.startsWith('/') || /[\u0000-\u001f\u007f]/.test(path)) return null
+    try {
+      const { stdout } = await this.exec(
+        'git',
+        ['-C', path, '-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal'],
+        CLI_TIMEOUT_MS
+      )
+      return stdout.trim().length > 0
+    } catch {
+      return null
     }
   }
 

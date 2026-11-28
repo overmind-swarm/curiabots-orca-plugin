@@ -604,12 +604,15 @@ export class JobManager {
 
     let stoppedExcerpt: string | undefined
     let stoppedNow = false
-    if (job.phase === 'running' && job.terminal_id) {
+    // Stops the agent (if it runs) right before removing: a refused removal must leave the job as it was.
+    const stopAgent = async (): Promise<CommandResult | undefined> => {
+      if (job.phase !== 'running' || !job.terminal_id) return undefined
       stoppedExcerpt = await this.readExcerpt(job)
       const refused = await this.closeTerminal(linkId, job)
       if (refused) return refused
       this.close(job, 'stopped')
       stoppedNow = true
+      return undefined
     }
     // The agent is stopped but the worktree stays: the skill must know the job stopped.
     const keepStopped = async (result: CommandResult): Promise<CommandResult> => {
@@ -620,25 +623,37 @@ export class JobManager {
       }
       return result
     }
+    const goneNow = async (): Promise<CommandResult> => {
+      const refused = await stopAgent()
+      if (refused) return refused
+      return this.finishRemoved(job, goneData())
+    }
 
     const selector = worktreeSelectorOf(job.workspace_id)
     if (!selector) {
       this.log('remove_workspace.refused', { ...base, reason: 'no_selector' })
-      return keepStopped(fail('forbidden', 'cannot identify the job\'s worktree'))
+      return fail('forbidden', 'cannot identify the job\'s worktree')
     }
     let entry: WorktreeInfo
     try {
       entry = await this.d.cli.worktreeShow(selector)
     } catch (error) {
-      if (errorCode(error) === 'not_found') return this.finishRemoved(job, goneData())
-      return keepStopped(mapHostError(error))
+      if (errorCode(error) === 'not_found') return goneNow()
+      return mapHostError(error)
     }
     // It must be exactly the job's worktree, and never the repository's own checkout.
     const sameWorktree = entry.id === job.workspace_id || `identity:${entry.identityKey}` === job.workspace_id
     if (!sameWorktree || entry.isMain) {
       this.log('remove_workspace.refused', { ...base, reason: entry.isMain ? 'main_worktree' : 'identity_mismatch' })
-      return keepStopped(fail('forbidden', 'the job\'s worktree cannot be removed'))
+      return fail('forbidden', 'the job\'s worktree cannot be removed')
     }
+    // Without force, uncommitted changes refuse the removal: say so before stopping anything (null: cannot tell).
+    if (!force && entry.path && (await this.d.cli.worktreeHasChanges(entry.path)) === true) {
+      this.log('remove_workspace.refused', { ...base, reason: 'has_changes' })
+      return fail('has_changes', 'uncommitted changes: nothing was removed or stopped; force discards them')
+    }
+    const refusedStop = await stopAgent()
+    if (refusedStop) return refusedStop
     const branch = entry.branch ? entry.branch.replace(/^refs\/heads\//, '') : undefined
     try {
       const out = await this.d.cli.worktreeRemove(entry.id, force)

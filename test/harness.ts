@@ -30,6 +30,8 @@ export interface Harness {
   workspaces: Set<string>
   /** `sendFails` makes `orca terminal send` fail like the real CLI: JSON on stdout and a non-zero exit. */
   showReply: { agentIdentity: string | null; connected: boolean; writable: boolean; agentWait?: unknown }
+  /** `git status --porcelain` in a worktree: its output ('' = clean), or null to make the call fail. */
+  gitStatus: string | null
   /** `orca agent installed`: the agent ids Orca can launch (null = the CLI call fails). */
   installedAgents: string[] | null
   /** `orca worktree show`: given the selector, the worktree Orca resolves (null = selector_not_found). */
@@ -85,6 +87,10 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
     execCalls.push({ file, args })
     if (args[0] === 'status') {
       return { stdout: JSON.stringify({ ok: true, result: { runtime: { appVersion: '1.4.267' } } }), stderr: '' }
+    }
+    if (file === 'git') {
+      if (h.gitStatus === null) throw Object.assign(new Error('Command failed'), { stdout: '', stderr: 'fatal' })
+      return { stdout: h.gitStatus, stderr: '' }
     }
     if (args[0] === 'agent' && args[1] === 'installed') {
       if (!h.installedAgents) throw Object.assign(new Error('Command failed'), { stdout: '', stderr: 'boom' })
@@ -164,6 +170,7 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
     workspaces,
     showReply: { agentIdentity: 'claude', connected: true, writable: true },
     installedAgents: ['claude', 'copilot'],
+    gitStatus: '',
     worktreeShow: (selector) => {
       const m = /^identity:wt2:local:(ws-\d+)$/.exec(selector)
       if (!m) return null
