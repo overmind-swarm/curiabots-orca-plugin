@@ -190,6 +190,9 @@ export class JobManager {
       case 'add_project':
         // Not a job command: the plugin routes it before it gets here (Plugin.addProject).
         return fail('internal', 'add_project is not a job command')
+      case 'usage':
+        // Not a job command either: Plugin.usage answers it.
+        return fail('internal', 'usage is not a job command')
     }
   }
 

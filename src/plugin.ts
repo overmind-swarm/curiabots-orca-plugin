@@ -22,6 +22,8 @@ import type { ErrorCode, ProjectRef } from './wire.ts'
 
 /** Capability `hello` announces when this link accepts `add_project` (dev#2424): switch on, clone folder valid, CLI found. */
 export const ADD_PROJECT_CAPABILITY = 'project.add'
+/** Capability `hello` announces when this link answers `usage` (the agent accounts' usage on this Orca). */
+export const USAGE_CAPABILITY = 'usage'
 
 export interface PluginDeps {
   host: HostPort
@@ -212,13 +214,14 @@ export class Plugin {
       platform: this.d.platform,
       helloInfo: async () => {
         const cli = await this.cli.resolve()
-        const capabilities = cli ? ['send.cli', 'send.working', ...WORKING_SEND_AGENTS.map((agent) => `send.working:${agent}`)] : []
+        const capabilities = cli ? ['send.cli', 'send.working', ...WORKING_SEND_AGENTS.map((agent) => `send.working:${agent}`), USAGE_CAPABILITY] : []
         if (cli && (await this.canAddProjects(link.link_id))) capabilities.push(ADD_PROJECT_CAPABILITY)
         return { orca_version: cli?.orcaVersion ?? 'unknown', capabilities }
       },
       projectRefs: () => this.projectRefsOf(link.link_id),
       onWelcome: (info) => this.onWelcome(link.link_id, info),
-      onCommand: (name, args, limits) => (name === 'add_project' ? this.addProject(link.link_id, args) : this.jobs.handle(link.link_id, name, args, limits)),
+      onCommand: (name, args, limits) =>
+        name === 'add_project' ? this.addProject(link.link_id, args) : name === 'usage' ? this.usage(link.link_id) : this.jobs.handle(link.link_id, name, args, limits),
       onArchived: (jobIds) => this.jobs.setArchived(link.link_id, jobIds),
       onChange: () => this.changed(),
       onRevoked: (reason) => void this.onRevoked(link.link_id, reason)
@@ -632,6 +635,17 @@ export class Plugin {
    * no link on the way), the transports (https and ssh) and the time. The new project is NOT allowed for the link: the
    * user ticks it in the panel (or has "allow all projects" on). Local paths never go back to the service.
    */
+  /**
+   * `usage`: how much each agent account on this Orca has used, from `orca account list --json` (Orca reads it from the
+   * providers). Numbers only; who the account is never leaves the machine.
+   */
+  async usage(linkId: string): Promise<CommandResult> {
+    this.log('command', { link_id: linkId, name: 'usage' })
+    const agents = await this.cli.agentUsage()
+    if (!agents) return { ok: false, error: { code: 'cli_unavailable', message: 'could not read the agent usage from the Orca CLI' } }
+    return { ok: true, data: { agents } }
+  }
+
   async addProject(linkId: string, rawArgs: unknown): Promise<CommandResult> {
     const fail = (f: AddFailure | { code: string; message: string }): CommandResult => {
       this.log('add_project.refused', { link_id: linkId, reason: f.code })

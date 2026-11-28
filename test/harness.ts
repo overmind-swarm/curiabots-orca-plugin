@@ -92,6 +92,9 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
       if (h.gitStatus === null) throw Object.assign(new Error('Command failed'), { stdout: '', stderr: 'fatal' })
       return { stdout: h.gitStatus, stderr: '' }
     }
+    if (args[0] === 'account' && args[1] === 'list') {
+      return { stdout: JSON.stringify({ ok: true, result: { claude: { accounts: [{ email: 'me@example.com' }] }, rateLimits: { claude: { status: 'ok', planType: 'pro', session: { usedPercent: 12, windowMinutes: 300, resetsAt: 1 } } } } }), stderr: '' }
+    }
     if (args[0] === 'agent' && args[1] === 'installed') {
       if (!h.installedAgents) throw Object.assign(new Error('Command failed'), { stdout: '', stderr: 'boom' })
       return { stdout: JSON.stringify({ ok: true, result: { agents: h.installedAgents.map((id) => ({ id, name: id })) } }), stderr: '' }

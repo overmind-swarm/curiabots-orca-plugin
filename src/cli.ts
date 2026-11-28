@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import type { AgentUsage, UsageWindow } from './wire.ts'
 
 export const CLI_TIMEOUT_MS = 30_000
 /** Deleting a worktree can take a while (a big checkout); the skill waits 120 s for `remove_workspace`. */
@@ -105,6 +106,41 @@ export interface TerminalShown {
 const isPromptWait = (wait: unknown): boolean =>
   typeof wait === 'object' && wait !== null && (wait as { reason?: unknown }).reason === 'agent-interactive-prompt'
 
+const USAGE_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
+
+/**
+ * The usage windows of `orca account list --json` (`result.rateLimits`): only providers Orca read fine (`status: ok`)
+ * and only windows with a percentage. Account ids, e-mails and organizations are never read out of it.
+ */
+export function parseUsage(stdout: string): AgentUsage[] {
+  const limits = (JSON.parse(stdout) as { result?: { rateLimits?: unknown } }).result?.rateLimits
+  if (typeof limits !== 'object' || limits === null) return []
+  const out: AgentUsage[] = []
+  for (const [provider, raw] of Object.entries(limits as Record<string, unknown>)) {
+    if (!USAGE_KEY.test(provider) || typeof raw !== 'object' || raw === null) continue
+    const p = raw as Record<string, unknown>
+    if (p.status !== 'ok') continue
+    const windows: UsageWindow[] = []
+    for (const [name, w] of Object.entries(p)) {
+      if (!USAGE_KEY.test(name) || typeof w !== 'object' || w === null) continue
+      const used = (w as { usedPercent?: unknown }).usedPercent
+      if (typeof used !== 'number' || !Number.isFinite(used)) continue
+      const minutes = (w as { windowMinutes?: unknown }).windowMinutes
+      const resets = (w as { resetsAt?: unknown }).resetsAt
+      windows.push({
+        name,
+        used_percent: Math.max(0, Math.min(100, Math.round(used))),
+        window_minutes: typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes) : null,
+        resets_at: typeof resets === 'number' && Number.isFinite(resets) && resets > 0 ? Math.round(resets) : null
+      })
+    }
+    if (!windows.length) continue
+    const plan = typeof p.planType === 'string' && USAGE_KEY.test(p.planType) ? p.planType : null
+    out.push({ provider, plan, windows: windows.slice(0, 8) })
+  }
+  return out.slice(0, 20)
+}
+
 export class OrcaCli {
   private cached: CliInfo | null = null
   private checkedAt = 0
@@ -194,6 +230,18 @@ export class OrcaCli {
       const e = error as { stdout?: unknown; stderr?: unknown; code?: string }
       if (e.code === 'internal' && e.stdout === undefined) throw cliError('internal', 'could not read the terminal from the Orca CLI')
       throw cliFailure(cliCodeOf(e.stdout, e.stderr))
+    }
+  }
+
+  /** `orca account list --json`: how much each agent account on this Orca has used (parseUsage). Null when unreadable. */
+  async agentUsage(): Promise<AgentUsage[] | null> {
+    const info = await this.resolve()
+    if (!info) return null
+    try {
+      const { stdout } = await this.exec(info.path, ['account', 'list', '--json'], CLI_TIMEOUT_MS)
+      return parseUsage(stdout)
+    } catch {
+      return null
     }
   }
 

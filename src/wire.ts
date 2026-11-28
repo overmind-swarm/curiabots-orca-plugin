@@ -62,7 +62,7 @@ export interface Limits {
   max_prompt_bytes?: number
 }
 
-export type CommandName = 'start_job' | 'get_job' | 'read_output' | 'send' | 'stop' | 'remove_workspace' | 'add_project'
+export type CommandName = 'start_job' | 'get_job' | 'read_output' | 'send' | 'stop' | 'remove_workspace' | 'add_project' | 'usage'
 
 export interface StartJobArgs {
   job_id: string
@@ -109,6 +109,7 @@ export interface CommandArgsMap {
   stop: JobArgs
   remove_workspace: RemoveWorkspaceArgs
   add_project: AddProjectArgs
+  usage: Record<string, never>
 }
 
 export type ServerMessage =
@@ -137,6 +138,24 @@ const AGENT = /^[a-z0-9][a-z0-9-]{0,31}$/
 const BRANCH = /^[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}$/
 // eslint-disable-next-line no-control-regex
 const HAS_CONTROL = /[\u0000-\u001f\u007f]/
+
+/** One usage window of an agent account, as Orca measures it (`session` 5 h, `weekly`, `monthly`...). */
+export interface UsageWindow {
+  name: string
+  /** 0..100 */
+  used_percent: number
+  window_minutes: number | null
+  /** Epoch ms, or null. */
+  resets_at: number | null
+}
+
+/** How much of its plan an agent account on this Orca has used: numbers only, never who the account is. */
+export interface AgentUsage {
+  /** Orca's provider key: `claude`, `codex`, `gemini`, `opencodeGo`, `cursor`... */
+  provider: string
+  plan: string | null
+  windows: UsageWindow[]
+}
 
 export type Checked<T> = { ok: true; value: T } | { ok: false; message: string }
 const bad = (message: string): { ok: false; message: string } => ({ ok: false, message })
@@ -250,6 +269,7 @@ export function validateArgs<N extends CommandName>(
 function validateAny(name: CommandName, args: unknown, maxPromptBytes: number): Checked<unknown> {
   if (!isObject(args)) return bad('args must be an object')
   if (name === 'add_project') return validateAddProject(args)
+  if (name === 'usage') return { ok: true, value: {} }
   const id = jobId(args.job_id)
   if (!id.ok) return id
   switch (name) {
@@ -326,7 +346,7 @@ function validateAddProject(args: Record<string, unknown>): Checked<AddProjectAr
   return { ok: true, value: { url: args.url as string, directory: dir } }
 }
 
-export const COMMAND_NAMES: readonly CommandName[] = ['start_job', 'get_job', 'read_output', 'send', 'stop', 'remove_workspace', 'add_project']
+export const COMMAND_NAMES: readonly CommandName[] = ['start_job', 'get_job', 'read_output', 'send', 'stop', 'remove_workspace', 'add_project', 'usage']
 export function isCommandName(name: string): name is CommandName {
   return (COMMAND_NAMES as readonly string[]).includes(name)
 }

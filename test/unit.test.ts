@@ -251,3 +251,37 @@ test('a failed CLI candidate is reported with its error code or signal, never it
     { candidate: 'path', reason: 'not_orca' }
   ])
 })
+
+test('usage: only numbers per provider and window, never who the account is', async () => {
+  const { parseUsage } = await import('../src/cli.ts')
+  const stdout = JSON.stringify({
+    ok: true,
+    result: {
+      claude: { accounts: [{ id: 'acc-1', email: 'someone@example.com', organizationName: 'Org' }] },
+      rateLimits: {
+        claude: {
+          provider: 'claude', status: 'ok', planType: 'team',
+          session: { usedPercent: 22.4, windowMinutes: 300, resetsAt: 1795874400496, resetDescription: '16:00' },
+          weekly: { usedPercent: 47, windowMinutes: 10080, resetsAt: 1796450400496 },
+          extraUsage: { spent: 140, spendLimit: 750 },
+          usageMetadata: { credentialSource: 'credentials-file' }
+        },
+        codex: { status: 'ok', planType: 'business', monthly: { usedPercent: 140, windowMinutes: 43200, resetsAt: null }, session: null },
+        gemini: { status: 'unavailable', error: 'Gemini CLI OAuth is disabled in settings' },
+        'bad key!': { status: 'ok', session: { usedPercent: 1 } },
+        cursor: { status: 'ok', usageMetadata: {} }
+      },
+      inactiveClaudeAccounts: [{ accountId: 'x', rateLimits: { provider: 'claude', status: 'ok', session: { usedPercent: 6 } } }]
+    }
+  })
+  const usage = parseUsage(stdout)
+  assert.deepEqual(usage, [
+    { provider: 'claude', plan: 'team', windows: [
+      { name: 'session', used_percent: 22, window_minutes: 300, resets_at: 1795874400496 },
+      { name: 'weekly', used_percent: 47, window_minutes: 10080, resets_at: 1796450400496 }
+    ] },
+    { provider: 'codex', plan: 'business', windows: [{ name: 'monthly', used_percent: 100, window_minutes: 43200, resets_at: null }] }
+  ])
+  assert.doesNotMatch(JSON.stringify(usage), /someone@example\.com|acc-1|Org|credentials-file|16:00/)
+  assert.deepEqual(parseUsage(JSON.stringify({ ok: true, result: {} })), [])
+})

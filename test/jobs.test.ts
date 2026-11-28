@@ -803,3 +803,13 @@ test('start_job of an agent Orca cannot launch (disabled or missing) says so ins
   const unknown = await h.skill.command('link-a', 'start_job', start(JOB3, { agent: 'codex' }))
   assert.equal(unknown.error.code, 'internal')
 })
+
+test('usage answers the agent accounts usage of this Orca, numbers only', async () => {
+  h = await setup()
+  await h.link('link-a', 'tok_' + 'a'.repeat(40))
+  const r = await h.skill.command('link-a', 'usage', {})
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(r.data.agents, [{ provider: 'claude', plan: 'pro', windows: [{ name: 'session', used_percent: 12, window_minutes: 300, resets_at: 1 }] }])
+  assert.doesNotMatch(JSON.stringify(r), /example\.com/)
+  assert.ok(h.execCalls.some((c) => c.args.join(' ') === 'account list --json'))
+})
