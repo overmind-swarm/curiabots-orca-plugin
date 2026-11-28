@@ -364,9 +364,10 @@ export class OrcaCli {
    * files: normalised to `has_changes`, without the file names), and `--delete-branch` keeps a branch
    * Orca cannot prove integrated and says so with `preservedBranch`. `not_found` when the worktree is gone.
    */
-  async worktreeRemove(worktreeId: string, force: boolean): Promise<{ preservedBranch: string | null }> {
+  async worktreeRemove(worktreeId: string, force: boolean, deleteBranch = true): Promise<{ preservedBranch: string | null }> {
     if (!WORKTREE_ID.test(worktreeId)) throw cliError('internal', 'bad worktree id')
-    const args = ['worktree', 'rm', '--worktree', `id:${worktreeId}`, '--delete-branch']
+    const args = ['worktree', 'rm', '--worktree', `id:${worktreeId}`]
+    if (deleteBranch) args.push('--delete-branch')
     if (force) args.push('--force')
     args.push('--json')
     const parsed = (await this.runJson(args, WORKTREE_RM_TIMEOUT_MS)) as { result?: { preservedBranch?: { branchName?: unknown } } }
@@ -384,7 +385,7 @@ export class OrcaCli {
    */
   async worktreeOrphanState(worktreeId: string, path: string): Promise<OrphanState> {
     // eslint-disable-next-line no-control-regex
-    if (!path.startsWith('/') || /[\u0000-\u001f\u007f]/.test(path) || normalize(path) !== path) return 'unsafe'
+    if (!path.startsWith('/') || path.endsWith('/') || /[\u0000-\u001f\u007f]/.test(path) || normalize(path) !== path) return 'unsafe'
     if (!WORKTREE_ID.test(worktreeId) || !worktreeId.endsWith(`::${path}`)) return 'unsafe'
     // Never a root, a top-level folder or the home folder itself.
     if (path.split('/').filter(Boolean).length < 2 || path === homedir()) return 'unsafe'
