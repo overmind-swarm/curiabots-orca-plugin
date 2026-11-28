@@ -36,6 +36,13 @@ export interface LinkRecord {
    * the new project: that stays the user's own choice (or "allow all projects").
    */
   allow_add_projects?: boolean
+  /**
+   * A project this link adds with `add_project` is allowed for jobs at once: the user's confirmation of the card in
+   * CuriaBots is the approval (out of the quarantine, and ticked in the explicit list when "allow all projects" is
+   * off). On by default and absent in links saved before 0.11.0 = on. Off keeps the quarantine: the user allows it in
+   * the panel.
+   */
+  auto_allow_added_projects?: boolean
   /** Name of the link in CuriaBots, if the server sent it in `welcome`. */
   link_name?: string
   created_at: number
@@ -102,6 +109,7 @@ export class Store {
     for (const link of this.links) {
       link.allow_all_projects = link.allow_all_projects === true
       link.allow_add_projects = link.allow_add_projects === true
+      link.auto_allow_added_projects = link.auto_allow_added_projects !== false
       if (!Array.isArray(link.allowed_projects)) link.allowed_projects = []
     }
     for (const link of this.links) {

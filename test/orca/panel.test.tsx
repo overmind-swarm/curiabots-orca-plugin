@@ -24,7 +24,7 @@ const base = {
 }
 const link = {
   link_id: 'l1', bot_label: 'T.A.R.S.', host_label: 'laptop', status: 'online', last_error: null,
-  active_jobs: 2, projects: [{ id: 'p1', host_id: 'local', name: 'One' }], allow_all_projects: false, allow_add_projects: false, link_name: null,
+  active_jobs: 2, projects: [{ id: 'p1', host_id: 'local', name: 'One' }], allow_all_projects: false, allow_add_projects: false, auto_allow_added_projects: true, link_name: null,
   token_in_storage: false
 }
 const projects = [
@@ -164,4 +164,29 @@ test('the card shows the bot label as title and the link name when the server se
   view = await mount(panel, { host })
   assert.ok(shows(view, 'Marvin'))
   assert.ok(shows(view, 'Portatil · Computer: laptop'))
+})
+
+test('with adding projects on, "Allow added projects automatically" is shown on by default and explains each state', async () => {
+  const calls: any[] = []
+  let auto = true
+  const host = mockHost({
+    requests: {
+      'state.get': () => ({ ...base, clone_root: { configured: true, valid: true }, links: [{ ...link, allow_add_projects: true, auto_allow_added_projects: auto }] }),
+      'projects.list': () => ({ ok: true, projects }),
+      'link.addProjects.autoAllow': (input: any) => (calls.push(input), (auto = input.on), { ok: true })
+    }
+  })
+  view = await mount(panel, { host })
+  assert.ok(shows(view, 'when you confirm adding a project in CuriaBots, it is available for jobs on this link'))
+  await view.toggle({ label: 'Allow added projects automatically' })
+  assert.deepEqual(calls, [{ link_id: 'l1', on: false }])
+  assert.ok(shows(view, 'available for jobs once you allow it in this panel'))
+  assert.ok(shows(view, 'Allow all projects'), 'the all-projects switch is still there, apart')
+  assert.deepEqual(view.errors, [])
+})
+
+test('with adding projects off, the automatic switch is not shown', async () => {
+  const host = mockHost({ requests: { 'state.get': () => ({ ...base, links: [link] }), 'projects.list': () => ({ ok: true, projects }) } })
+  view = await mount(panel, { host })
+  assert.equal(shows(view, 'Allow added projects automatically'), false)
 })

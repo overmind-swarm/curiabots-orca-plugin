@@ -24,6 +24,11 @@ import type { ErrorCode, ProjectRef } from './wire.ts'
 export const ADD_PROJECT_CAPABILITY = 'project.add'
 /** Capability `hello` announces when this link answers `usage` (the agent accounts' usage on this Orca). */
 export const USAGE_CAPABILITY = 'usage'
+/**
+ * Capability `hello` announces next to `project.add` when a project this link adds is allowed for jobs as soon as the
+ * user confirms it in CuriaBots ("Allow added projects automatically", on by default). The card says so.
+ */
+export const ADD_PROJECT_AUTO_ALLOW_CAPABILITY = 'project.add.auto_allow'
 
 export interface PluginDeps {
   host: HostPort
@@ -55,6 +60,8 @@ export type LinkView = {
   allow_all_projects: boolean
   /** The service may ask to clone and add a Git repository here (off by default). */
   allow_add_projects: boolean
+  /** A project this link adds is allowed for jobs when the user confirms it in CuriaBots (on by default). */
+  auto_allow_added_projects: boolean
   link_name: string | null
   token_in_storage: boolean
 }
@@ -215,7 +222,10 @@ export class Plugin {
       helloInfo: async () => {
         const cli = await this.cli.resolve()
         const capabilities = cli ? ['send.cli', 'send.working', ...WORKING_SEND_AGENTS.map((agent) => `send.working:${agent}`), USAGE_CAPABILITY] : []
-        if (cli && (await this.canAddProjects(link.link_id))) capabilities.push(ADD_PROJECT_CAPABILITY)
+        if (cli && (await this.canAddProjects(link.link_id))) {
+          capabilities.push(ADD_PROJECT_CAPABILITY)
+          if (this.store.link(link.link_id)?.auto_allow_added_projects !== false) capabilities.push(ADD_PROJECT_AUTO_ALLOW_CAPABILITY)
+        }
         return { orca_version: cli?.orcaVersion ?? 'unknown', capabilities }
       },
       projectRefs: () => this.projectRefsOf(link.link_id),
@@ -266,6 +276,7 @@ export class Plugin {
       projects: l.allowed_projects,
       allow_all_projects: l.allow_all_projects === true,
       allow_add_projects: l.allow_add_projects === true,
+      auto_allow_added_projects: l.auto_allow_added_projects !== false,
       link_name: l.link_name ?? null,
       token_in_storage: Boolean(l.token_in_storage)
     }))
@@ -622,6 +633,27 @@ export class Plugin {
     return true
   }
 
+  /**
+   * Turns "Allow added projects automatically" on or off for a link (on by default). Like "Allow adding projects", the
+   * link reconnects so that its `hello` announces it (`project.add.auto_allow`) and the card in CuriaBots says it.
+   */
+  async setAutoAllowAdded(linkId: string, on: boolean): Promise<boolean> {
+    const link = this.store.link(linkId)
+    if (!link || link.revoked) return false
+    if ((link.auto_allow_added_projects !== false) === (on === true)) return true
+    link.auto_allow_added_projects = on === true
+    await this.store.saveLinks()
+    this.log('projects.auto_allow_added', { link_id: linkId, on: link.auto_allow_added_projects })
+    const conn = this.conns.get(linkId)
+    if (conn && link.allow_add_projects === true) {
+      this.conns.delete(linkId)
+      conn.stop(false)
+      await this.connect(link)
+    }
+    this.changed()
+    return true
+  }
+
   /** Whether this link may add projects now: its switch is on and the clone folder of the settings is usable. */
   private async canAddProjects(linkId: string): Promise<boolean> {
     const link = this.store.link(linkId)
@@ -632,8 +664,9 @@ export class Plugin {
   /**
    * `add_project` (dev#2424): clones a Git repository into the clone folder of the settings and adds it to Orca with
    * `orca repo add`. Everything is decided here: the link's switch, the folder (one name inside the root, never a path,
-   * no link on the way), the transports (https and ssh) and the time. The new project is NOT allowed for the link: the
-   * user ticks it in the panel (or has "allow all projects" on). Local paths never go back to the service.
+   * no link on the way), the transports (https and ssh) and the time. With "Allow added projects automatically" on (the
+   * default) the project is allowed for this link at once; off, it waits in quarantine until the user allows it in the
+   * panel. Local paths never go back to the service.
    */
   /**
    * `usage`: how much each agent account on this Orca has used, from `orca account list --json` (Orca reads it from the
@@ -703,9 +736,27 @@ export class Plugin {
       const project = listed
         ? { id: listed.id, name: listed.name, host_id: listed.host_id }
         : { id: repo.id, name: repo.name || directory, host_id: 'local' }
-      // A project Orca did not have before waits for the user's approval, even with "allow all projects".
       await this.refreshRoots()
-      if (!alreadyRegistered && !this.quarantine.some((q) => q.id === project.id && q.host_id === project.host_id)) {
+      // "Allow added projects automatically" (on by default): the user confirmed this very repository in the card, so
+      // it is approved like the panel's "Allow" button, and ticked in this link's explicit list when "allow all
+      // projects" is off (that list is left untouched while it is on). Only this link's list changes.
+      // A project still waiting in the quarantine that this call did not clone (another link, with the switch off, added
+      // it) keeps waiting: the approval is global, so it stays the user's decision in the panel. So does one Orca does
+      // not list right now (the listing failed or lags): it could not be ticked, so it fails closed and the panel shows it.
+      const pendingBefore = this.quarantine.some((q) => q.id === project.id && q.host_id === project.host_id)
+      const autoAllow = link.auto_allow_added_projects !== false && listed !== undefined && (cloned || !pendingBefore)
+      if (autoAllow) {
+        this.approve({ id: project.id, host_id: project.host_id })
+        await this.saveQuarantine()
+        if (link.allow_all_projects !== true && !link.allowed_projects.some((p) => p.id === project.id && p.host_id === project.host_id)) {
+          link.allowed_projects = [...link.allowed_projects, { id: project.id, host_id: project.host_id, name: project.name }]
+          await this.store.saveLinks()
+        }
+        // The new list goes out before the answer (same socket, in order): a start_job right after it finds the project.
+        this.announced.delete(linkId)
+        await this.conns.get(linkId)?.sendProjects()
+      } else if (!alreadyRegistered && !this.quarantine.some((q) => q.id === project.id && q.host_id === project.host_id)) {
+        // Off: a project Orca did not have before waits for the user's approval, even with "allow all projects".
         this.quarantine.push({ id: project.id, host_id: project.host_id })
         if (this.quarantine.length > 500) this.quarantine.splice(0, this.quarantine.length - 500)
         await this.saveQuarantine()
@@ -713,7 +764,7 @@ export class Plugin {
       const allowed =
         (link.allow_all_projects === true && listed !== undefined && !listed.hidden && !this.isQuarantined({ ...project, path: listed.path })) ||
         link.allowed_projects.some((p) => p.id === project.id && p.host_id === project.host_id)
-      this.log('add_project.done', { link_id: linkId, cloned, already_registered: alreadyRegistered, listed: Boolean(listed), allowed })
+      this.log('add_project.done', { link_id: linkId, cloned, already_registered: alreadyRegistered, listed: Boolean(listed), allowed, auto_allowed: autoAllow })
       void this.refreshAllProjects()
       this.changed()
       return {
