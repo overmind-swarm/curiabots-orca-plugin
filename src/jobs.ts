@@ -316,15 +316,12 @@ export class JobManager {
       }
       job.workspace_id = created.workspaceId
       job.terminal_id = created.terminalId
-      const issueTitle = await title
-      if (issueTitle) job.issue_title = issueTitle
       job.phase = 'running'
       job.updated_at = this.d.now()
       this.byTerminal.set(created.terminalId, { linkId, jobId: job.job_id })
       await this.d.store.saveJobs(linkId)
       this.log('job.started', { link_id: linkId, job_id: job.job_id, prompt_bytes: Buffer.byteLength(a.prompt) })
       this.d.changed()
-      return { ok: true, data: startData(job) }
     } catch (error) {
       job.phase = 'failed'
       job.updated_at = this.d.now()
@@ -341,6 +338,15 @@ export class JobManager {
       }
       return mapHostError(error)
     }
+    // Only now, with the job running, followed and saved: a slow gh (its own 10 s cap) never leaves an agent without
+    // an owner or loses its first status events. The answer waits for it so the service gets the title in one go.
+    const issueTitle = await title
+    if (issueTitle) {
+      job.issue_title = issueTitle
+      // A failed save keeps the title in memory for this run's replies; the job itself is already safe.
+      await this.d.store.saveJobs(linkId).catch(() => undefined)
+    }
+    return { ok: true, data: startData(job) }
   }
 
   /** The state Orca reports now for the job's agent, or null when it cannot be read. */

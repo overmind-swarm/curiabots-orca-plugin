@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
+import { until } from './fake-skill.ts'
 import { setup } from './harness.ts'
 import type { Harness } from './harness.ts'
 import { GH_ENV, MAX_ISSUE_TITLE, cleanTitle, ghArgs, lookupIssueTitle, parseIssueUrl } from '../src/issueTitle.ts'
@@ -200,4 +201,33 @@ test('a failed workspace.create fails the start whatever the title lookup does',
   }
   const r = await x.skill.command('link-a', 'start_job', start(JOB1, { issue_url: ISSUE }))
   assert.equal(r.ok, false)
+})
+
+test('while gh is slow the job is already running, followed and saved; the answer then carries the title', async () => {
+  const x = await linked()
+  let release!: (title: string) => void
+  x.gh = () => new Promise<string>((resolve) => (release = resolve))
+  const pending = x.skill.command('link-a', 'start_job', start(JOB1, { issue_url: ISSUE }))
+  await until(() => x.plugin.store.jobsOf('link-a')[JOB1]?.phase === 'running', 3000, 'running before the title arrives')
+  const job = x.plugin.store.jobsOf('link-a')[JOB1]!
+  assert.equal(job.terminal_id, 'term_1')
+  const saved = (await x.host.storage.get('jobs:link-a')) as Record<string, { phase: string; terminal_id: string | null }>
+  assert.equal(saved[JOB1]!.phase, 'running', 'persisted: a restart now would not orphan the agent')
+  assert.equal(saved[JOB1]!.terminal_id, 'term_1')
+  // Its status events are already followed.
+  x.agentEvent('term_1', 'waiting')
+  await until(() => x.skill.events('link-a').some((e: any) => e.event.job_id === JOB1), 3000, 'the first status is not lost')
+  release('Slow title')
+  const r = await pending
+  assert.equal(r.ok, true)
+  assert.equal(r.data.issue_title, 'Slow title')
+  assert.equal(((await x.host.storage.get('jobs:link-a')) as any)[JOB1].issue_title, 'Slow title')
+})
+
+test('lookupIssueTitle also moves on from a gh it cannot run (EACCES)', async () => {
+  const exec: ExecFn = async (file) => {
+    if (file === 'gh') throw Object.assign(new Error('spawn gh EACCES'), { code: 'EACCES' })
+    return { stdout: 'From Homebrew', stderr: '' }
+  }
+  assert.deepEqual(await lookupIssueTitle(ISSUE, exec), { ok: true, title: 'From Homebrew' })
 })

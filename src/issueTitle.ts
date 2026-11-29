@@ -11,7 +11,7 @@ export const MAX_ISSUE_TITLE = 120
 /**
  * Where gh is looked for, in order: the `PATH` the plugin host has, then the usual install folders, because a
  * desktop app started from the dock often has a short `PATH` (Homebrew's folders missing on macOS). Only on ENOENT
- * is the next one tried.
+ * or EACCES (the file is missing or cannot be run) is the next one tried.
  */
 export const GH_CANDIDATES = ['gh', '/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh', '/home/linuxbrew/.linuxbrew/bin/gh', '/snap/bin/gh']
 
@@ -97,7 +97,8 @@ export async function lookupIssueTitle(issueUrl: string, exec: ExecFn, candidate
       return title ? { ok: true, title } : { ok: false, reason: 'empty' }
     } catch (error) {
       const e = error as { code?: unknown; killed?: unknown; signal?: unknown }
-      if (e?.code === 'ENOENT') continue
+      // Missing, or not runnable (a broken or foreign file first in PATH): try the next location.
+      if (e?.code === 'ENOENT' || e?.code === 'EACCES') continue
       if (e?.killed === true || e?.signal === 'SIGTERM' || e?.code === 'ETIMEDOUT') return { ok: false, reason: 'timeout' }
       // Not logged with gh's output: it can name a private repository.
       return { ok: false, reason: 'failed', ...(typeof e?.code === 'string' || typeof e?.code === 'number' ? { error_code: String(e.code) } : {}) }
