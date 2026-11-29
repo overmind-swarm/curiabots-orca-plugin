@@ -1,6 +1,7 @@
 // The connector itself: links, their sockets, pairing, and what the panel and status bar show.
 // worker.ts is the thin Orca-facing shell around this class.
-import { OrcaCli } from './cli.ts'
+import { OrcaCli, defaultExec } from './cli.ts'
+import { lookupIssueTitle } from './issueTitle.ts'
 import type { ExecFn, FsPort } from './cli.ts'
 import { cloneInto, defaultGit, directoryFor, insideRoot, inspectDestination, parseGitUrl, resolveRoot } from './addProject.ts'
 import type { AddFailure, GitFn } from './addProject.ts'
@@ -24,6 +25,8 @@ import type { ErrorCode, ProjectRef } from './wire.ts'
 export const ADD_PROJECT_CAPABILITY = 'project.add'
 /** Capability `hello` announces when this link answers `usage` (the agent accounts' usage on this Orca). */
 export const USAGE_CAPABILITY = 'usage'
+/** `start_job` takes `issue_url` and answers `issue_title` when `gh` can read it (0.12.0). Needs no Orca CLI. */
+export const ISSUE_TITLE_CAPABILITY = 'start_job.issue_title'
 /**
  * Capability `hello` announces next to `project.add` when a project this link adds is allowed for jobs as soon as the
  * user confirms it in CuriaBots ("Allow added projects automatically", on by default). The card says so.
@@ -158,7 +161,13 @@ export class Plugin {
       now: d.now,
       eligibleProjects: () => this.eligibleProjects(),
       publish: (linkId, event) => this.publish(linkId, event),
-      changed: () => this.changed()
+      changed: () => this.changed(),
+      issueTitle: async (issueUrl) => {
+        const r = await lookupIssueTitle(issueUrl, d.exec ?? defaultExec)
+        // Only the outcome: never the URL or the title.
+        logLine(d.host, 'issue_title', r.ok ? { found: true } : { found: false, reason: r.reason, ...(r.error_code ? { error_code: r.error_code } : {}) })
+        return r.ok ? r.title : null
+      }
     })
   }
 
@@ -229,6 +238,7 @@ export class Plugin {
           capabilities.push(ADD_PROJECT_CAPABILITY)
           if (this.store.link(link.link_id)?.auto_allow_added_projects !== false) capabilities.push(ADD_PROJECT_AUTO_ALLOW_CAPABILITY)
         }
+        capabilities.push(ISSUE_TITLE_CAPABILITY)
         return { orca_version: cli?.orcaVersion ?? 'unknown', capabilities }
       },
       projectRefs: () => this.projectRefsOf(link.link_id),

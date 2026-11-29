@@ -311,7 +311,7 @@ test('send without a working CLI answers cli_unavailable and hello does not anno
     throw new Error('not found')
   }
   await h.link('link-a', 'tok_' + 'a'.repeat(40))
-  assert.deepEqual(h.skill.connOf('link-a')!.hello.capabilities, [])
+  assert.deepEqual(h.skill.connOf('link-a')!.hello.capabilities, ['start_job.issue_title'], 'the issue title needs no Orca CLI')
   await h.allow('link-a')
   await h.skill.command('link-a', 'start_job', start(JOB1))
   h.agentEvent('term_1', 'done')

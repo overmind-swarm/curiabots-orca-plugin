@@ -56,6 +56,8 @@ export interface JobManagerDeps {
   eligibleProjects: () => Promise<{ id: string; name: string; host_id: string }[]>
   publish: (linkId: string, event: JobEvent) => void
   changed: () => void
+  /** The title of the issue an `issue_url` names, or null (no lookup possible, or it failed). Never throws. */
+  issueTitle?: (issueUrl: string) => Promise<string | null>
 }
 
 /** A leftover folder of a worktree Git no longer registers: Git cannot tell what in it was never committed. */
@@ -290,6 +292,9 @@ export class JobManager {
     const jobs = this.d.store.jobsOf(linkId)
     jobs[job.job_id] = job
     await this.d.store.saveJobs(linkId)
+    // Read while Orca creates the worktree: it bounds itself (gh's timeout) and never fails the start.
+    const title: Promise<string | null> =
+      a.issue_url && this.d.issueTitle ? this.d.issueTitle(a.issue_url).catch(() => null) : Promise.resolve(null)
     try {
       const params: Record<string, unknown> = {
         projectId: a.project_id,
@@ -311,6 +316,8 @@ export class JobManager {
       }
       job.workspace_id = created.workspaceId
       job.terminal_id = created.terminalId
+      const issueTitle = await title
+      if (issueTitle) job.issue_title = issueTitle
       job.phase = 'running'
       job.updated_at = this.d.now()
       this.byTerminal.set(created.terminalId, { linkId, jobId: job.job_id })
@@ -408,6 +415,7 @@ export class JobManager {
       updated_at: job.updated_at
     }
     if (job.outcome) data.outcome = job.outcome
+    if (job.issue_title) data.issue_title = job.issue_title
     if (state === 'waiting_user' && screen?.options.length) data.options = screen.options
     return { ok: true, data }
   }
@@ -941,6 +949,7 @@ function worktreeSelectorOf(workspaceId: string): string | null {
 function startData(job: JobRecord): Record<string, unknown> {
   const data: Record<string, unknown> = { workspace_id: job.workspace_id, terminal_id: job.terminal_id }
   if (job.session_id) data.session_id = job.session_id
+  if (job.issue_title) data.issue_title = job.issue_title
   return data
 }
 

@@ -22,7 +22,9 @@ export interface Harness {
   skill: FakeSkill
   host: FakeHost
   plugin: Plugin
-  execCalls: { file: string; args: string[] }[]
+  execCalls: { file: string; args: string[]; env?: Record<string, string | undefined> }[]
+  /** Any gh candidate (`gh`, `/usr/bin/gh`...): what it prints, or throws. Default: not installed (ENOENT everywhere). */
+  gh: (file: string, args: string[]) => Promise<string>
   states: PanelState[]
   /** What `orca terminal show` reports for any terminal. */
   sendFails: string | null
@@ -86,9 +88,10 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
     'terminal.list': (p) => ({ terminals: [{ id: 'term_' + String(p.workspaceId).split('ws-')[1] }], truncated: false }),
     'agents.list': () => ({ agents: [] })
   }
-  const execCalls: { file: string; args: string[] }[] = []
-  const exec: ExecFn = async (file, args) => {
-    execCalls.push({ file, args })
+  const execCalls: { file: string; args: string[]; env?: Record<string, string | undefined> }[] = []
+  const exec: ExecFn = async (file, args, _timeoutMs, env) => {
+    execCalls.push({ file, args, ...(env ? { env } : {}) })
+    if (file === 'gh' || file.endsWith('/gh')) return { stdout: await h.gh(file, args), stderr: '' }
     if (args[0] === 'status') {
       return { stdout: JSON.stringify({ ok: true, result: { runtime: { appVersion: '1.4.267' } } }), stderr: '' }
     }
@@ -186,6 +189,9 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
     host,
     plugin: make(),
     execCalls,
+    gh: async () => {
+      throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' })
+    },
     states,
     sendFails: null,
     closeFails: null,
