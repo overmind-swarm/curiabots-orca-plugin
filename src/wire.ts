@@ -73,6 +73,11 @@ export interface StartJobArgs {
   agent: string
   model?: string
   prompt: string
+  /**
+   * The https URL of the issue or PR the job works on (0.12.0), only for a job on one. A github.com issue/PR is looked
+   * up with `gh` and its title comes back as `issue_title`; any other https URL is accepted and only skips the lookup.
+   */
+  issue_url?: string
 }
 export interface JobArgs {
   job_id: string
@@ -138,6 +143,16 @@ const AGENT = /^[a-z0-9][a-z0-9-]{0,31}$/
 const BRANCH = /^[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}$/
 // eslint-disable-next-line no-control-regex
 const HAS_CONTROL = /[\u0000-\u001f\u007f]/
+/** The longest `issue_url` (CuriaBots' own cap). */
+export const MAX_ISSUE_URL = 500
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 /** One usage window of an agent account, as Orca measures it (`session` 5 h, `weekly`, `monthly`...). */
 export interface UsageWindow {
@@ -316,6 +331,10 @@ function validateAny(name: CommandName, args: unknown, maxPromptBytes: number): 
       if (typeof args.prompt !== 'string' || args.prompt.trim() === '') return bad('invalid prompt')
       if (byteLength(args.prompt) > maxPromptBytes) return bad('prompt too large')
       if (args.prompt.includes('\u0000')) return bad('invalid prompt')
+      // An empty string is no issue, like an absent one.
+      const issue = optionalString(args.issue_url === '' ? undefined : args.issue_url, 'issue_url', MAX_ISSUE_URL)
+      if (!issue.ok) return issue
+      if (issue.value !== undefined && !isHttpsUrl(issue.value)) return bad('invalid issue_url')
       return {
         ok: true,
         value: {
@@ -326,7 +345,8 @@ function validateAny(name: CommandName, args: unknown, maxPromptBytes: number): 
           base_branch: base.value,
           agent: agent.value,
           model: model.value,
-          prompt: args.prompt
+          prompt: args.prompt,
+          ...(issue.value !== undefined ? { issue_url: issue.value } : {})
         }
       }
     }

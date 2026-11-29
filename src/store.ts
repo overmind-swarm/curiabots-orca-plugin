@@ -68,6 +68,8 @@ export interface JobRecord {
   last_emitted: string | null
   last_hash: string | null
   agent: string
+  /** The title `gh` gave for the job's issue (0.12.0); absent without an issue or when the lookup failed. */
+  issue_title?: string
   created_at: number
   updated_at: number
 }

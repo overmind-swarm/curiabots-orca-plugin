@@ -18,7 +18,8 @@ export interface ExecResult {
   stdout: string
   stderr: string
 }
-export type ExecFn = (file: string, args: string[], timeoutMs: number) => Promise<ExecResult>
+/** `env` adds to (or, with `undefined`, removes from) the environment the command runs with. */
+export type ExecFn = (file: string, args: string[], timeoutMs: number, env?: Record<string, string | undefined>) => Promise<ExecResult>
 
 export interface WorktreeInfo {
   /** Orca's exact id (`<repo-id>::<path>`), the only thing `worktree rm` is given. */
@@ -78,9 +79,13 @@ export function cliEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv 
   return out
 }
 
-export const defaultExec: ExecFn = (file, args, timeoutMs) =>
+export const defaultExec: ExecFn = (file, args, timeoutMs, extra) =>
   new Promise((resolve, reject) => {
     const env = cliEnv()
+    for (const [key, value] of Object.entries(extra ?? {})) {
+      if (value === undefined) delete env[key]
+      else env[key] = value
+    }
     execFile(
       file,
       args,
