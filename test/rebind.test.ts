@@ -59,14 +59,14 @@ test('after an Orca restart (new handles, same sessions) the jobs are rebound, n
   assert.equal((got as any).data.state, 'waiting_user')
 })
 
-test('without a matching session, the only agent of the job\'s kind in its worktree is taken; two of them are never guessed', async () => {
+test('without a session to compare, the only agent of the job\'s kind in its worktree is taken; two of them are never guessed', async () => {
   await twoJobs()
   const before = h.skill.events('link-a').length
   orcaHas({
-    'ws-1': [{ terminalId: 'term_x', agent: 'claude', state: 'done', sessionId: 'other' }],
+    'ws-1': [{ terminalId: 'term_x', agent: 'claude', state: 'done', sessionId: null }],
     'ws-2': [
-      { terminalId: 'term_y', agent: 'claude', state: 'done', sessionId: 'a' },
-      { terminalId: 'term_z', agent: 'claude', state: 'done', sessionId: 'b' }
+      { terminalId: 'term_y', agent: 'claude', state: 'done', sessionId: null },
+      { terminalId: 'term_z', agent: 'claude', state: 'done', sessionId: null }
     ]
   })
   await h.restart()
@@ -154,4 +154,37 @@ test('no resumption without the skill\'s job.resume, after the skill\'s own stop
   await h.plugin.jobs.reconcile()
   assert.deepEqual([job(JOB1).phase, job(JOB2).phase], ['stopped', 'stopped'])
   assert.ok(!statuses().some((e) => e.event.resumed))
+})
+
+test('an agent of the job\'s kind that reports another session is never taken for the job\'s (one opened by hand)', async () => {
+  await twoJobs()
+  orcaHas({ 'ws-1': [{ terminalId: 'term_hand', agent: 'claude', state: 'waiting', sessionId: 'opened-by-hand' }], 'ws-2': [] })
+  await h.restart()
+  await h.plugin.jobs.reconcile()
+  assert.equal(job(JOB1).phase, 'stopped', 'the job\'s own agent is gone')
+  assert.equal(job(JOB1).stop_reason, 'terminal_lost')
+  assert.notEqual(job(JOB1).terminal_id, 'term_hand')
+  await new Promise((r) => setTimeout(r, 150))
+  assert.ok(!statuses().some((e) => e.event.job_id === JOB1 && e.event.state === 'waiting_user' && e.seq > 2), 'its screen is never reported')
+})
+
+test('a resumption the skill refuses (it stopped the job itself) puts the job back to stopped for good, with nothing emitted', async () => {
+  await twoJobs({ resume: true })
+  await closedByMistake()
+  orcaHas({
+    'ws-1': [{ terminalId: 'term_new1', agent: 'claude', state: 'working', sessionId: 's-1' }],
+    'ws-2': []
+  })
+  await h.restart()
+  await until(() => job(JOB1).phase === 'running', 3000, 'resumed locally')
+  const conn = h.skill.connOf('link-a')!
+  h.skill.send(conn, { v: 1, type: 'resume_refused', job_id: JOB1 })
+  await until(() => job(JOB1).phase === 'stopped', 3000, 'refused')
+  assert.equal(job(JOB1).stop_reason, 'stop')
+  const before = h.skill.events('link-a').length
+  h.agentEvent('term_new1', 'waiting', { sessionId: 's-1' })
+  await h.plugin.jobs.reconcile()
+  await new Promise((r) => setTimeout(r, 150))
+  assert.equal(h.skill.events('link-a').length, before, 'no longer followed, and never resumed again')
+  assert.equal(job(JOB1).phase, 'stopped')
 })

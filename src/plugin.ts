@@ -251,6 +251,7 @@ export class Plugin {
       onCommand: (name, args, limits) =>
         name === 'add_project' ? this.addProject(link.link_id, args) : name === 'usage' ? this.usage(link.link_id) : this.jobs.handle(link.link_id, name, args, limits),
       onArchived: (jobIds) => this.jobs.setArchived(link.link_id, jobIds),
+      onResumeRefused: (jobId) => void this.jobs.onResumeRefused(link.link_id, jobId),
       onChange: () => this.changed(),
       onRevoked: (reason) => void this.onRevoked(link.link_id, reason)
     })

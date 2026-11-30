@@ -56,6 +56,8 @@ test('server messages are validated', () => {
   // dev#2519: the skill's features, only well-formed names.
   const feat = parseServerMessage(JSON.stringify({ v: 1, type: 'welcome', link_id: 'l-1', limits: {}, features: ['job.resume', 'Bad Name', 7, 'x'.repeat(65)] }))
   assert.deepEqual((feat as any).features, ['job.resume'])
+  assert.deepEqual(parseServerMessage(JSON.stringify({ v: 1, type: 'resume_refused', job_id: '11111111-1111-4111-8111-111111111111' })), { type: 'resume_refused', job_id: '11111111-1111-4111-8111-111111111111' })
+  assert.equal(parseServerMessage(JSON.stringify({ v: 1, type: 'resume_refused', job_id: '../x' })), null)
   const named = parseServerMessage(JSON.stringify({ v: 1, type: 'welcome', link_id: 'l-1', bot_label: 'Bot', link_name: ' Mi Orca\n', limits: {} }))
   assert.deepEqual(named, { type: 'welcome', link_id: 'l-1', bot_label: 'Bot', link_name: 'Mi Orca', limits: {}, features: [] })
   const bare = parseServerMessage(JSON.stringify({ v: 1, type: 'welcome', link_id: 'l-1', limits: {} }))

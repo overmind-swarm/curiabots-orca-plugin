@@ -71,6 +71,8 @@ export interface LinkConnectionOptions {
   onCommand: (name: string, args: unknown, limits: Limits) => Promise<CommandResult>
   /** The skill's complete set of this link's archived jobs (they do not occupy a slot). */
   onArchived: (jobIds: string[]) => void
+  /** The skill refused to resume this job of the link (dev#2518). Absent: ignored. */
+  onResumeRefused?: (jobId: string) => void
   onChange: () => void
   onRevoked: (reason: string) => void
 }
@@ -218,6 +220,9 @@ export class LinkConnection {
         return
       case 'archived':
         this.o.onArchived(msg.job_ids)
+        return
+      case 'resume_refused':
+        this.o.onResumeRefused?.(msg.job_id)
         return
       case 'ping':
         this.rawSend({ v: PROTOCOL_VERSION, type: 'pong' })

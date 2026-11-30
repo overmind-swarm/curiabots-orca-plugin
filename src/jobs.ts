@@ -961,10 +961,27 @@ export class JobManager {
       const bySession = live.filter((a) => a.sessionId === job.session_id)
       if (bySession.length === 1) return { found: bySession[0]!, how: 'session' }
     }
+    // By kind only when nothing contradicts it: an agent that reports another session is another agent (one the user
+    // opened by hand, say), never the job's.
     const kind = job.agent.toLowerCase()
-    const ofKind = live.filter((a) => typeof a.agent === 'string' && a.agent.toLowerCase() === kind)
+    const ofKind = live.filter(
+      (a) => typeof a.agent === 'string' && a.agent.toLowerCase() === kind && !(job.session_id && a.sessionId && a.sessionId !== job.session_id)
+    )
     if (ofKind.length === 1) return { found: ofKind[0]!, how: 'kind' }
     return { found: null, why: ofKind.length > 1 ? 'ambiguous' : 'none' }
+  }
+
+  /**
+   * The skill keeps this job closed (it stopped it itself, deleted it, or Orca removed its worktree): stop following
+   * it, for good. Nothing is emitted: the skill already holds it as stopped.
+   */
+  async onResumeRefused(linkId: string, jobId: string): Promise<void> {
+    const job = this.d.store.jobsOf(linkId)[jobId]
+    if (!job || job.phase !== 'running') return
+    this.close(job, 'stopped', 'stop')
+    this.log('job.resume_refused', { link_id: linkId, job_id: jobId })
+    await this.d.store.saveJobs(linkId)
+    this.d.changed()
   }
 
   /** Follows a job's agent under the handle Orca gives its terminal now. */
@@ -975,7 +992,8 @@ export class JobManager {
     job.updated_at = this.d.now()
     if (job.phase === 'running') this.byTerminal.set(terminalId, { linkId: job.link_id, jobId: job.job_id })
     this.log('job.rebound', { link_id: job.link_id, job_id: job.job_id, how })
-    void this.d.store.saveJobs(job.link_id)
+    // Never rejects (a failed write is logged by the store); not awaited so a lookup never waits on storage.
+    void this.d.store.saveJobs(job.link_id).catch(() => undefined)
   }
 
   private runningJobWithSession(sessionId: string): JobRecord | undefined {
@@ -990,8 +1008,10 @@ export class JobManager {
   /**
    * Takes back a job this plugin closed as `stopped` because it lost its terminal, when the very same agent session
    * runs again in the job's worktree (dev#2518; contract §4, «Reanudación»). Only for a link whose skill announced
-   * `job.resume`, never after the skill's own stop, and only on the session: the strong proof that it is the same
-   * agent. The skill is told with a `job.status` that carries `resumed: true`.
+   * `job.resume`, never after a stop this plugin recorded as the skill's (`stop_reason: stop`), and only on the
+   * session: the strong proof that it is the same agent. The skill is told with a `job.status` that carries
+   * `resumed: true`. A record older than 0.13.0 has no `stop_reason`: only the skill knows whether it stopped that job
+   * itself, so it decides, and answers `resume_refused` when it keeps the job closed (onResumeRefused).
    */
   private async resume(job: JobRecord): Promise<void> {
     if (job.phase !== 'stopped' || job.stop_reason === 'stop' || !job.session_id || !job.workspace_id) return
@@ -1003,6 +1023,7 @@ export class JobManager {
     job.phase = 'running'
     delete job.stop_reason
     this.rebind(job, lookup.found.terminalId, 'session')
+    // rebind() returns early when the handle did not change (the old terminal still lives): register it here either way.
     this.byTerminal.set(lookup.found.terminalId, { linkId: job.link_id, jobId: job.job_id })
     const orca = lookup.found.state as OrcaState
     job.orca_state = orca

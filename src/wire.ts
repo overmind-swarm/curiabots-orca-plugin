@@ -135,6 +135,8 @@ export type ServerMessage =
   | { type: 'limits'; limits: Limits }
   /** The jobs of this link the skill has archived: they no longer occupy a slot. Always the complete set. */
   | { type: 'archived'; job_ids: string[] }
+  /** The skill keeps this job closed (its own stop, deleted, worktree removed): a `resumed` was not applied (dev#2518). */
+  | { type: 'resume_refused'; job_id: string }
   | { type: 'command'; id: string; name: string; args: unknown }
   | { type: 'ack'; seq: number }
   | { type: 'revoked'; reason: string }
@@ -244,6 +246,9 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
       const ids = msg.job_ids.filter((id): id is string => typeof id === 'string' && JOB_ID.test(id) && !RESERVED_KEYS.has(id)).slice(0, MAX_ARCHIVED_IDS)
       return { type: 'archived', job_ids: ids }
     }
+    case 'resume_refused':
+      if (typeof msg.job_id !== 'string' || !JOB_ID.test(msg.job_id) || RESERVED_KEYS.has(msg.job_id)) return null
+      return { type: 'resume_refused', job_id: msg.job_id }
     case 'command':
       if (typeof msg.id !== 'string' || !COMMAND_ID.test(msg.id) || typeof msg.name !== 'string') return null
       return { type: 'command', id: msg.id, name: msg.name.slice(0, 40), args: msg.args }
