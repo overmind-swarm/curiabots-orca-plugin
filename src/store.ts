@@ -70,6 +70,11 @@ export interface JobRecord {
   agent: string
   /** The title `gh` gave for the job's issue (0.12.0); absent without an issue or when the lookup failed. */
   issue_title?: string
+  /**
+   * Why a `stopped` job stopped (dev#2518): `stop` (the skill's stop or removal) is final; `terminal_lost` (the plugin
+   * no longer found its agent) is taken back if that agent session turns up alive. Absent on records older than 0.13.0.
+   */
+  stop_reason?: 'stop' | 'terminal_lost'
   created_at: number
   updated_at: number
 }
@@ -224,7 +229,8 @@ export class Store {
 }
 
 function isTerminal(event: JobEvent): boolean {
-  return event.kind === 'job.gone' || event.state === 'failed' || event.state === 'stopped'
+  // A resumption (dev#2518) is the only event that takes a job out of `stopped` in the skill: never compacted away.
+  return event.kind === 'job.gone' || event.state === 'failed' || event.state === 'stopped' || event.resumed === true
 }
 
 /**

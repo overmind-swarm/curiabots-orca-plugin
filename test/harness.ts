@@ -57,7 +57,7 @@ export interface Harness {
   agentEvent(terminalId: string, state: string, extra?: Record<string, unknown>): void
 }
 
-export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeMs?: number } = {}): Promise<Harness> {
+export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeMs?: number; startupGraceMs?: number } = {}): Promise<Harness> {
   const skill = new FakeSkill()
   await skill.listen()
   const host = new FakeHost()
@@ -179,7 +179,7 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
       fs,
       git,
       timing: { ...FAST, ...options.timing },
-      jobTiming: { stabilizeMs: options.stabilizeMs ?? 60, reconcileMs: 3_600_000, graceMs: 0 },
+      jobTiming: { stabilizeMs: options.stabilizeMs ?? 60, reconcileMs: 3_600_000, graceMs: 0, startupGraceMs: options.startupGraceMs ?? 0 },
       random: () => 0.5,
       now: Date.now,
       postState: (s) => void states.push(s)

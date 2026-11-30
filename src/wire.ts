@@ -52,6 +52,8 @@ export type JobEvent =
       excerpt?: string
       /** Numbered choices of the selector the agent shows (waiting_user only). */
       options?: { n: number; label: string }[]
+      /** The job was `stopped` by mistake and its agent was found alive again (contract §4, dev#2518). Only if the skill announced `job.resume`. */
+      resumed?: true
       at: number
     }
   | { kind: 'job.gone'; job_id: string; reason: string }
@@ -126,11 +128,15 @@ export type ServerMessage =
       /** Optional name the user gave the link in CuriaBots. */
       link_name?: string
       limits: Limits
+      /** What the skill accepts beyond contract v1 (`job.resume`, dev#2519). Absent from an older skill: none. */
+      features: string[]
     }
   /** The user changed the cap while the plugin was connected: it replaces the one in `welcome`. */
   | { type: 'limits'; limits: Limits }
   /** The jobs of this link the skill has archived: they no longer occupy a slot. Always the complete set. */
   | { type: 'archived'; job_ids: string[] }
+  /** The skill keeps this job closed (its own stop, deleted, worktree removed): a `resumed` was not applied (dev#2518). */
+  | { type: 'resume_refused'; job_id: string }
   | { type: 'command'; id: string; name: string; args: unknown }
   | { type: 'ack'; seq: number }
   | { type: 'revoked'; reason: string }
@@ -227,7 +233,10 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
         link_id: msg.link_id,
         ...(botLabel ? { bot_label: botLabel } : {}),
         ...(linkName ? { link_name: linkName } : {}),
-        limits
+        limits,
+        features: Array.isArray(msg.features)
+          ? msg.features.filter((f): f is string => typeof f === 'string' && /^[a-z0-9._:-]{1,64}$/.test(f)).slice(0, 32)
+          : []
       }
     }
     case 'limits':
@@ -237,6 +246,9 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
       const ids = msg.job_ids.filter((id): id is string => typeof id === 'string' && JOB_ID.test(id) && !RESERVED_KEYS.has(id)).slice(0, MAX_ARCHIVED_IDS)
       return { type: 'archived', job_ids: ids }
     }
+    case 'resume_refused':
+      if (typeof msg.job_id !== 'string' || !JOB_ID.test(msg.job_id) || RESERVED_KEYS.has(msg.job_id)) return null
+      return { type: 'resume_refused', job_id: msg.job_id }
     case 'command':
       if (typeof msg.id !== 'string' || !COMMAND_ID.test(msg.id) || typeof msg.name !== 'string') return null
       return { type: 'command', id: msg.id, name: msg.name.slice(0, 40), args: msg.args }

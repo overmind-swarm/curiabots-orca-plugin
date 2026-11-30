@@ -67,10 +67,12 @@ export interface LinkConnectionOptions {
   helloInfo: () => Promise<HelloInfo>
   /** Projects to announce (the explicit list, or all of Orca's in "allow all" mode). */
   projectRefs: () => Promise<ProjectRef[]>
-  onWelcome: (info: { bot_label?: string; link_name?: string }) => void
+  onWelcome: (info: { bot_label?: string; link_name?: string; features: string[] }) => void
   onCommand: (name: string, args: unknown, limits: Limits) => Promise<CommandResult>
   /** The skill's complete set of this link's archived jobs (they do not occupy a slot). */
   onArchived: (jobIds: string[]) => void
+  /** The skill refused to resume this job of the link (dev#2518). Absent: ignored. */
+  onResumeRefused?: (jobId: string) => void
   onChange: () => void
   onRevoked: (reason: string) => void
 }
@@ -201,7 +203,7 @@ export class LinkConnection {
         this.welcomed = true
         this.attempt = 0
         this.limits = msg.limits
-        this.o.onWelcome({ bot_label: msg.bot_label, link_name: msg.link_name })
+        this.o.onWelcome({ bot_label: msg.bot_label, link_name: msg.link_name, features: msg.features })
         this.lastError = null
         this.setStatus('online')
         this.armWatchdog(socket)
@@ -218,6 +220,9 @@ export class LinkConnection {
         return
       case 'archived':
         this.o.onArchived(msg.job_ids)
+        return
+      case 'resume_refused':
+        this.o.onResumeRefused?.(msg.job_id)
         return
       case 'ping':
         this.rawSend({ v: PROTOCOL_VERSION, type: 'pong' })
