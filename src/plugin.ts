@@ -32,6 +32,8 @@ export const ISSUE_TITLE_CAPABILITY = 'start_job.issue_title'
  * user confirms it in CuriaBots ("Allow added projects automatically", on by default). The card says so.
  */
 export const ADD_PROJECT_AUTO_ALLOW_CAPABILITY = 'project.add.auto_allow'
+/** Feature a skill announces in `welcome` when it accepts a `job.status` with `resumed` (contract §4, dev#2519). */
+export const RESUME_FEATURE = 'job.resume'
 
 export interface PluginDeps {
   host: HostPort
@@ -118,6 +120,8 @@ export class Plugin {
   private refreshAgain = false
   /** What each link was last told (as JSON), so "allow all" only re-sends on a real change. */
   private announced = new Map<string, string>()
+  /** Links whose skill announced `job.resume` in its last `welcome`. */
+  private resumeLinks = new Set<string>()
   private disposed = false
   /** One `add_project` at a time on this Orca: two clones into the same folder must not race. */
   private adding = false
@@ -159,6 +163,7 @@ export class Plugin {
       cli: this.cli,
       timing: d.jobTiming,
       now: d.now,
+      canResume: (linkId) => this.resumeLinks.has(linkId),
       eligibleProjects: () => this.eligibleProjects(),
       publish: (linkId, event) => this.publish(linkId, event),
       changed: () => this.changed(),
@@ -600,9 +605,16 @@ export class Plugin {
     }
   }
 
-  private onWelcome(linkId: string, info: { bot_label?: string; link_name?: string }): void {
+  private onWelcome(linkId: string, info: { bot_label?: string; link_name?: string; features?: string[] }): void {
     const link = this.store.link(linkId)
     if (!link) return
+    // dev#2518: a skill that accepts resumptions can take back the jobs closed by mistake; look for them now.
+    const resume = info.features?.includes(RESUME_FEATURE) === true
+    if (resume !== this.resumeLinks.has(linkId)) {
+      if (resume) this.resumeLinks.add(linkId)
+      else this.resumeLinks.delete(linkId)
+    }
+    if (resume) void this.jobs.reconcile()
     const nextLabel = info.bot_label ?? link.bot_label
     if (nextLabel === link.bot_label && info.link_name === link.link_name) return
     link.bot_label = nextLabel

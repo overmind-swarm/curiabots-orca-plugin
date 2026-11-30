@@ -67,7 +67,7 @@ export interface LinkConnectionOptions {
   helloInfo: () => Promise<HelloInfo>
   /** Projects to announce (the explicit list, or all of Orca's in "allow all" mode). */
   projectRefs: () => Promise<ProjectRef[]>
-  onWelcome: (info: { bot_label?: string; link_name?: string }) => void
+  onWelcome: (info: { bot_label?: string; link_name?: string; features: string[] }) => void
   onCommand: (name: string, args: unknown, limits: Limits) => Promise<CommandResult>
   /** The skill's complete set of this link's archived jobs (they do not occupy a slot). */
   onArchived: (jobIds: string[]) => void
@@ -201,7 +201,7 @@ export class LinkConnection {
         this.welcomed = true
         this.attempt = 0
         this.limits = msg.limits
-        this.o.onWelcome({ bot_label: msg.bot_label, link_name: msg.link_name })
+        this.o.onWelcome({ bot_label: msg.bot_label, link_name: msg.link_name, features: msg.features })
         this.lastError = null
         this.setStatus('online')
         this.armWatchdog(socket)

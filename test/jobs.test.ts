@@ -596,7 +596,9 @@ test('a restart with live terminals and workspaces emits nothing and keeps follo
 test('a restart correlates by terminal id through agents.list when terminal.list does not show it', async () => {
   await twoJobsThenRestart()
   h.host.handlers['terminal.list'] = () => ({ terminals: [], truncated: false })
-  h.host.handlers['agents.list'] = () => ({ agents: [{ terminalId: 'term_1', state: 'done', title: 't', agent: 'claude', stateStartedAt: 1 }] })
+  // agents.list answers per worktree: JOB1's still runs its agent, JOB2's has none left.
+  h.host.handlers['agents.list'] = (p) =>
+    String(p.workspaceId).endsWith('ws-1') ? { agents: [{ terminalId: 'term_1', state: 'done', title: 't', agent: 'claude', stateStartedAt: 1 }] } : { agents: [] }
   await h.restart()
   await h.plugin.jobs.reconcile()
   assert.equal(h.plugin.store.jobsOf('link-a')[JOB1]!.phase, 'running')

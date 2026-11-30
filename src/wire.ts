@@ -52,6 +52,8 @@ export type JobEvent =
       excerpt?: string
       /** Numbered choices of the selector the agent shows (waiting_user only). */
       options?: { n: number; label: string }[]
+      /** The job was `stopped` by mistake and its agent was found alive again (contract §4, dev#2518). Only if the skill announced `job.resume`. */
+      resumed?: true
       at: number
     }
   | { kind: 'job.gone'; job_id: string; reason: string }
@@ -126,6 +128,8 @@ export type ServerMessage =
       /** Optional name the user gave the link in CuriaBots. */
       link_name?: string
       limits: Limits
+      /** What the skill accepts beyond contract v1 (`job.resume`, dev#2519). Absent from an older skill: none. */
+      features: string[]
     }
   /** The user changed the cap while the plugin was connected: it replaces the one in `welcome`. */
   | { type: 'limits'; limits: Limits }
@@ -227,7 +231,10 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
         link_id: msg.link_id,
         ...(botLabel ? { bot_label: botLabel } : {}),
         ...(linkName ? { link_name: linkName } : {}),
-        limits
+        limits,
+        features: Array.isArray(msg.features)
+          ? msg.features.filter((f): f is string => typeof f === 'string' && /^[a-z0-9._:-]{1,64}$/.test(f)).slice(0, 32)
+          : []
       }
     }
     case 'limits':

@@ -52,11 +52,14 @@ test('state mapping follows the contract', () => {
 
 test('server messages are validated', () => {
   const ok = parseServerMessage(JSON.stringify({ v: 1, type: 'welcome', link_id: 'l-1', bot_label: 'Bot\n', limits: { max_jobs: 3, max_prompt_bytes: 99999999 } }))
-  assert.deepEqual(ok, { type: 'welcome', link_id: 'l-1', bot_label: 'Bot', limits: { max_jobs: 3, max_prompt_bytes: 16384 } })
+  assert.deepEqual(ok, { type: 'welcome', link_id: 'l-1', bot_label: 'Bot', limits: { max_jobs: 3, max_prompt_bytes: 16384 }, features: [] })
+  // dev#2519: the skill's features, only well-formed names.
+  const feat = parseServerMessage(JSON.stringify({ v: 1, type: 'welcome', link_id: 'l-1', limits: {}, features: ['job.resume', 'Bad Name', 7, 'x'.repeat(65)] }))
+  assert.deepEqual((feat as any).features, ['job.resume'])
   const named = parseServerMessage(JSON.stringify({ v: 1, type: 'welcome', link_id: 'l-1', bot_label: 'Bot', link_name: ' Mi Orca\n', limits: {} }))
-  assert.deepEqual(named, { type: 'welcome', link_id: 'l-1', bot_label: 'Bot', link_name: 'Mi Orca', limits: {} })
+  assert.deepEqual(named, { type: 'welcome', link_id: 'l-1', bot_label: 'Bot', link_name: 'Mi Orca', limits: {}, features: [] })
   const bare = parseServerMessage(JSON.stringify({ v: 1, type: 'welcome', link_id: 'l-1', limits: {} }))
-  assert.deepEqual(bare, { type: 'welcome', link_id: 'l-1', limits: {} }, 'no label sent: nothing to overwrite with')
+  assert.deepEqual(bare, { type: 'welcome', link_id: 'l-1', limits: {}, features: [] }, 'no label sent: nothing to overwrite with')
   for (const bad of [
     'x', '[]', '{"v":2,"type":"ping"}', '{"v":1}', '{"v":1,"type":"nope"}',
     '{"v":1,"type":"welcome","link_id":"../x"}',
