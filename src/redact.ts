@@ -29,11 +29,11 @@ const RULES: Rule[] = [
   { kind: 'anthropic_key', re: /(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}/g },
   { kind: 'openai_key', re: /(?<![A-Za-z0-9_-])sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g },
   { kind: 'slack_token', re: /(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}/g },
-  { kind: 'slack_webhook', re: /(?<![A-Za-z0-9/_.:-])https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g },
+  { kind: 'slack_webhook', re: /(?<![A-Za-z0-9_-])https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g },
   { kind: 'stripe_key', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
   { kind: 'npm_token', re: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { kind: 'jwt', re: /(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
-  { kind: 'authorization', re: /\b(Authorization|Proxy-Authorization)(["']?[ \t]*[:=][ \t]*["']?)(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?([A-Za-z0-9._~+/=-]{8,})/gi, group: 3 },
+  { kind: 'authorization', re: /\b(Authorization|Proxy-Authorization)(["']?[ \t]*[:=](?:[ \t]*\r?\n)?[ \t]*["']?)(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?([A-Za-z0-9._~+/=-]{8,})/gi, group: 3 },
   { kind: 'bearer', re: /\bBearer[ \t]+([A-Za-z0-9._~+/-]{20,}=*)/g, group: 1 },
   { kind: 'url_credentials', re: /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@'"]{1,256}:)([^\s@/'"]{3,256})@/gi, group: 2 },
   {
