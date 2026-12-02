@@ -7,8 +7,8 @@ import { logLine } from './host.ts'
 import type { JobRecord, Store } from './store.ts'
 import { boundLines, errorCode, errorMessage } from './util.ts'
 import { buildExcerpt, normalizeExcerpt } from './excerpt.ts'
-import { detectOptions } from './options.ts'
-import type { ScreenOption } from './options.ts'
+import { readSelector } from './options.ts'
+import type { ScreenOption, ScreenSelector } from './options.ts'
 import type { CommandResult } from './link.ts'
 import { createHash } from 'node:crypto'
 import type { ErrorCode, JobEvent, JobState, Limits, OrcaState } from './wire.ts'
@@ -41,8 +41,13 @@ export interface JobTiming {
    * runtime may not answer yet, or not list every terminal it is still restoring. Absent: 0.
    */
   startupGraceMs?: number
+  /** How long the selector gets to redraw after a key, before the screen is read again (dev#2608). Absent: 400. */
+  optionSettleMs?: number
 }
-export const DEFAULT_JOB_TIMING: JobTiming = { stabilizeMs: 5000, reconcileMs: 60_000, graceMs: 15_000, startupGraceMs: 60_000 }
+export const DEFAULT_JOB_TIMING: JobTiming = { stabilizeMs: 5000, reconcileMs: 60_000, graceMs: 15_000, startupGraceMs: 60_000, optionSettleMs: 400 }
+
+/** Arrow up: moves a Claude Code selector's cursor out of its free-text field, where digits are typed (dev#2608). */
+const CURSOR_UP = '\u001b[A'
 
 /** One agent of `agents.list` (host API): its terminal handle, its kind (`claude`...), its state and its session. */
 interface OrcaAgent {
@@ -137,6 +142,8 @@ function mapHostError(error: unknown): CommandResult {
 export class JobManager {
   private byTerminal = new Map<string, { linkId: string; jobId: string }>()
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Per job, the selector the last option answered (its key) and that option, until the agent leaves `waiting`. */
+  private answered = new Map<string, { key: string; n: number }>()
   private inflight = new Map<string, Promise<CommandResult>>()
   private reconcileTimer: ReturnType<typeof setInterval> | null = null
   private startedAt = 0
@@ -409,13 +416,16 @@ export class JobManager {
     return job.orca_state
   }
 
-  private async readScreen(job: JobRecord): Promise<{ excerpt: string; options: ScreenOption[] } | undefined> {
+  private async readScreen(
+    job: JobRecord
+  ): Promise<{ excerpt: string; options: ScreenOption[]; selector: ScreenSelector | null } | undefined> {
     if (!job.terminal_id) return undefined
     try {
       const { lines } = (await this.d.host.call(M.terminalRead, { terminalId: job.terminal_id, maxLines: 400 })) as {
         lines: string[]
       }
-      return { excerpt: buildExcerpt(lines), options: detectOptions(lines) }
+      const selector = readSelector(lines)
+      return { excerpt: buildExcerpt(lines), options: selector?.options ?? [], selector }
     } catch {
       return undefined
     }
@@ -546,35 +556,94 @@ export class JobManager {
         }
       }
     }
-    if (a.option !== undefined) {
-      // A digit typed where no selector shows it would sit in the input box and corrupt the next reply.
-      const options = (await this.readScreen(job))?.options ?? []
-      if (!options.some((o) => o.n === a.option)) {
-        this.log('send.refused', { link_id: linkId, job_id: job.job_id, reason: 'option_not_on_screen' })
-        return fail('invalid_args', `the screen shows no option ${a.option}`, { options })
-      }
-    }
+    if (a.option !== undefined) return this.sendOption(linkId, job, a.option)
     try {
-      // An option is a digit alone, never followed by Enter: the selector takes it as the choice.
-      if (a.option !== undefined) await this.d.cli.send(job.terminal_id, String(a.option), false)
-      else await this.d.cli.send(job.terminal_id, a.text ?? '', a.enter === true)
+      await this.d.cli.send(job.terminal_id, a.text ?? '', a.enter === true)
       // A reply starts a new turn: its stable end is worth a notice even if it equals the last one.
       job.last_emitted = null
       job.last_hash = null
       void this.d.store.saveJobs(linkId)
-      this.log('send', { link_id: linkId, job_id: job.job_id, text_bytes: Buffer.byteLength(a.text ?? ''), option: a.option })
+      this.log('send', { link_id: linkId, job_id: job.job_id, text_bytes: Buffer.byteLength(a.text ?? '') })
       return { ok: true, data: { accepted: true } }
     } catch (error) {
       const cliCode = (error as { cliCode?: unknown }).cliCode
       if (typeof cliCode === 'string') this.log('send.cli_error', { link_id: linkId, job_id: job.job_id, error_code: cliCode })
-      if (errorCode(error) === 'needs_option' && a.option === undefined) {
+      if (errorCode(error) === 'needs_option') {
         // Typing into a selector is not reliable and is not retried: say which numbers it takes.
         const options = (await this.readScreen(job))?.options ?? []
         return fail('needs_option', 'the agent shows a selector: answer with the number of an option', { options })
       }
+      return mapHostError(error)
+    }
+  }
+
+  /**
+   * Picks option `n` of the selector on screen: its digit alone, never followed by Enter (dev#2608).
+   *
+   * In Claude Code a digit picks a choice only while the cursor is outside the free-text row ("Type something."): the
+   * digit of that row moves the cursor into its text field, and from there every digit is typed as text. So:
+   * - the free-text row is never an option, and if the cursor is in that field it first leaves it (arrow up);
+   * - after the digit, a cursor in the field means it was not picked: the cursor leaves it and that is reported;
+   * - the same selector still on screen after an accepted option means that option did not take: a second digit would
+   *   only repeat the loop, so it is refused and the user answers in Orca.
+   */
+  private async sendOption(linkId: string, job: JobRecord, n: number): Promise<CommandResult> {
+    const terminal = job.terminal_id!
+    const refuse = (reason: string, code: ErrorCode, message: string, details?: Record<string, unknown>) => {
+      this.log('send.refused', { link_id: linkId, job_id: job.job_id, reason })
+      return fail(code, message, details)
+    }
+    try {
+      let selector = (await this.readScreen(job))?.selector ?? null
+      if (selector?.editing) {
+        await this.d.cli.send(terminal, CURSOR_UP, false)
+        this.log('send.left_text_field', { link_id: linkId, job_id: job.job_id })
+        await this.settleScreen()
+        selector = (await this.readScreen(job))?.selector ?? null
+        if (selector?.editing) {
+          return refuse('text_field', 'forbidden', "the agent's selector is in its text field and did not leave it; nothing was chosen: answer it in Orca")
+        }
+      }
+      // A digit typed where no selector shows it would sit in the input box and corrupt the next reply.
+      const options = selector?.options ?? []
+      if (!selector || !options.some((o) => o.n === n)) {
+        return refuse('option_not_on_screen', 'invalid_args', `the screen shows no option ${n}`, { options })
+      }
+      const last = this.answered.get(job.job_id)
+      if (last && last.key === selector.key) {
+        return refuse(
+          'selector_stuck',
+          'forbidden',
+          `the agent's selector did not take option ${last.n}, sent before, and asks the same; nothing was typed: answer it in Orca`,
+          { options }
+        )
+      }
+      await this.d.cli.send(terminal, String(n), false)
+      await this.settleScreen()
+      const after = (await this.readScreen(job))?.selector ?? null
+      if (after?.editing) {
+        await this.d.cli.send(terminal, CURSOR_UP, false)
+        return refuse('option_opened_text_field', 'forbidden', `option ${n} opened the selector's text field instead of picking a choice; nothing was chosen`, {
+          options: after.options
+        })
+      }
+      this.answered.set(job.job_id, { key: selector.key, n })
+      // A reply starts a new turn: its stable end is worth a notice even if it equals the last one.
+      job.last_emitted = null
+      job.last_hash = null
+      void this.d.store.saveJobs(linkId)
+      this.log('send', { link_id: linkId, job_id: job.job_id, text_bytes: 0, option: n })
+      return { ok: true, data: { accepted: true } }
+    } catch (error) {
+      const cliCode = (error as { cliCode?: unknown }).cliCode
+      if (typeof cliCode === 'string') this.log('send.cli_error', { link_id: linkId, job_id: job.job_id, error_code: cliCode })
       if (errorCode(error) === 'needs_option') return fail('forbidden', 'the agent did not accept the option')
       return mapHostError(error)
     }
+  }
+
+  private settleScreen(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, this.d.timing.optionSettleMs ?? 400))
   }
 
   private async stop(linkId: string, jobId: string): Promise<CommandResult> {
@@ -858,6 +927,8 @@ export class JobManager {
   }
 
   private observe(job: JobRecord, orca: OrcaState, outcome: string | null): void {
+    // Out of `waiting` the agent took an answer (or dropped the question): the same question asked again is a new one.
+    if (orca !== 'waiting') this.answered.delete(job.job_id)
     job.orca_state = orca
     job.outcome = outcome
     job.updated_at = this.d.now()

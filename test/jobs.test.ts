@@ -472,6 +472,71 @@ test('a CLI that still says agent_prompt_blocked to an option is reported as for
   assert.equal((await h.skill.command('link-a', 'send', { job_id: JOB1, option: 1 })).error.code, 'forbidden')
 })
 
+/** A job waiting on a selector whose screen follows the keys typed into it: `screens(keys typed so far)`. */
+async function waitingOnSelector(screens: (keys: string[]) => string[]) {
+  h = await setup()
+  await h.link('link-a', 'tok_' + 'a'.repeat(40))
+  await h.allow('link-a')
+  await h.skill.command('link-a', 'start_job', start(JOB1))
+  h.agentEvent('term_1', 'waiting')
+  await new Promise((r) => setTimeout(r, 150))
+  const keys = () => h.execCalls.filter((c) => c.args[1] === 'send').map((c) => c.args.find((x) => x.startsWith('--text='))!.slice(7))
+  h.host.handlers['terminal.read'] = () => ({ lines: screens(keys()), truncated: false })
+  const send = (option: number) => h.skill.command('link-a', 'send', { job_id: JOB1, option })
+  return { keys, send }
+}
+const UP = '\u001b[A'
+
+test('dev#2608: with the cursor in the free-text field, an option first leaves it (arrow up), then picks', async () => {
+  const { keys, send } = await waitingOnSelector((k) =>
+    k.length === 0 ? F.claudeMultiFreeTextTyped : k.length === 1 ? F.claudeMultiTextLeft : F.claudeMultiReview
+  )
+  const r = await send(1)
+  assert.deepEqual(r.data, { accepted: true })
+  assert.deepEqual(keys(), [UP, '1'], 'arrow up, then the digit alone')
+  assert.ok(h.host.logs.some((l) => /send\.left_text_field/.test(l)))
+  // the review tab is a new selector: its options are taken
+  assert.deepEqual((await send(1)).data, { accepted: true })
+})
+
+test('dev#2608: a field the cursor does not leave takes no digit', async () => {
+  const { keys, send } = await waitingOnSelector(() => F.claudeMultiFreeTextTyped)
+  const r = await send(1)
+  assert.equal(r.error.code, 'forbidden')
+  assert.match(r.error.message, /text field/)
+  assert.deepEqual(keys(), [UP], 'no digit typed into the field')
+})
+
+test('dev#2608: the free-text row is not an option; a digit that opens a field anyway is reported and undone', async () => {
+  const { keys, send } = await waitingOnSelector((k) => (k.at(-1) === '2' ? F.claudeMultiFreeTextFocused : F.claudeMultiQuestion))
+  const free = await send(4)
+  assert.equal(free.error.code, 'invalid_args', 'the free-text row is not offered')
+  assert.deepEqual(free.error.details.options.map((o: any) => o.n), [1, 2, 3, 5])
+  assert.deepEqual(keys(), [])
+  // a row not recognised as free text whose digit opens the field: never reported as accepted
+  const r = await send(2)
+  assert.equal(r.error.code, 'forbidden')
+  assert.match(r.error.message, /nothing was chosen/)
+  assert.deepEqual(keys(), ['2', UP], 'the cursor leaves the field it opened')
+})
+
+test('dev#2608: the same selector after an accepted option is not answered again until the agent moves on', async () => {
+  const { keys, send } = await waitingOnSelector(() => F.claudeMultiQuestion)
+  assert.deepEqual((await send(1)).data, { accepted: true })
+  const again = await send(1)
+  assert.equal(again.error.code, 'forbidden', 'the selector did not take it: a second digit would loop')
+  assert.match(again.error.message, /did not take option 1/)
+  assert.equal((await send(2)).error.code, 'forbidden', 'nor another option of the same selector')
+  assert.deepEqual(keys(), ['1'], 'typed once')
+  assert.ok(h.host.logs.some((l) => /send\.refused .*reason=selector_stuck/.test(l)))
+  // the agent worked and asks the same again: a new question
+  h.agentEvent('term_1', 'working')
+  h.agentEvent('term_1', 'waiting')
+  await new Promise((r) => setTimeout(r, 150))
+  assert.deepEqual((await send(1)).data, { accepted: true })
+  assert.deepEqual(keys(), ['1', '1'])
+})
+
 test('agent_prompt_blocked on text answers needs_option with the detected options, and is not retried', async () => {
   h = await setup()
   await h.link('link-a', 'tok_' + 'a'.repeat(40))
@@ -485,7 +550,7 @@ test('agent_prompt_blocked on text answers needs_option with the detected option
   assert.equal(r.ok, false)
   assert.equal(r.error.code, 'needs_option')
   assert.match(r.error.message, /selector/)
-  assert.deepEqual(r.error.details.options.map((o: any) => o.n), [1, 2, 3, 4])
+  assert.deepEqual(r.error.details.options.map((o: any) => o.n), [1, 2, 4])
   assert.equal(h.execCalls.filter((c) => c.args[1] === 'send').length, 1, 'one attempt, no splitting')
   h.host.handlers['terminal.read'] = () => ({ lines: ['nothing numbered'], truncated: false })
   const none = await h.skill.command('link-a', 'send', { job_id: JOB1, text: 'no', enter: true })
@@ -526,7 +591,7 @@ test('waiting_user carries options; a change of options is news, the same option
   await until(() => h.skill.events('link-a').length === 1)
   const ev = h.skill.events('link-a')[0].event
   assert.equal(ev.state, 'waiting_user')
-  assert.deepEqual(ev.options.map((o: any) => o.label), ['Yes', 'No', 'Type something.', 'Chat about this'])
+  assert.deepEqual(ev.options.map((o: any) => o.label), ['Yes', 'No', 'Chat about this'], 'the free-text row is not a choice (dev#2608)')
   assert.match(ev.excerpt, /staging config/)
   h.agentEvent('term_1', 'waiting')
   await new Promise((r) => setTimeout(r, 200))
@@ -534,7 +599,7 @@ test('waiting_user carries options; a change of options is news, the same option
   lines = F.claudeSelectorDescriptions
   h.agentEvent('term_1', 'waiting')
   await until(() => h.skill.events('link-a').length === 2)
-  assert.equal(h.skill.events('link-a')[1].event.options.length, 3)
+  assert.equal(h.skill.events('link-a')[1].event.options.length, 2)
   lines = F.claudeQuestion(3)
   h.agentEvent('term_1', 'waiting')
   await until(() => h.skill.events('link-a').length === 3)
@@ -719,7 +784,7 @@ test('send while the agent works: typed after the same proofs; never on a permis
   h.host.handlers['terminal.read'] = () => ({ lines: F.claudeSelectorSimple, truncated: false })
   const sel = await send()
   assert.equal(sel.error.code, 'needs_option')
-  assert.deepEqual(sel.error.details.options.map((o: any) => o.n), [1, 2, 3, 4])
+  assert.deepEqual(sel.error.details.options.map((o: any) => o.n), [1, 2, 4])
   assert.equal(sends(), 0)
   h.host.handlers['terminal.read'] = () => ({ lines: ['building...'], truncated: false })
 

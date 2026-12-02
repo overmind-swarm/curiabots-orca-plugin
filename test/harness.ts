@@ -179,7 +179,7 @@ export async function setup(options: { timing?: Partial<typeof FAST>; stabilizeM
       fs,
       git,
       timing: { ...FAST, ...options.timing },
-      jobTiming: { stabilizeMs: options.stabilizeMs ?? 60, reconcileMs: 3_600_000, graceMs: 0, startupGraceMs: options.startupGraceMs ?? 0 },
+      jobTiming: { stabilizeMs: options.stabilizeMs ?? 60, reconcileMs: 3_600_000, graceMs: 0, startupGraceMs: options.startupGraceMs ?? 0, optionSettleMs: 5 },
       random: () => 0.5,
       now: Date.now,
       postState: (s) => void states.push(s)

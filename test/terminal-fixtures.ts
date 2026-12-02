@@ -254,3 +254,51 @@ export const claudeSelectorAnswered = [
   '',
   ...CLAUDE_FOOTER
 ]
+
+// ---- dev#2608: the free-text row of a multi-question AskUserQuestion -----------------------------
+
+const MULTI_HEAD = [
+  ...ASK_ECHO,
+  R,
+  '←  ☒ Fallo  ☐ Siguiente  ✔ Submit  →',
+  '',
+  '│Si es eso, ¿cómo seguimos con #447?',
+  ''
+]
+const multiChoices = (cursor: number, free: string) => [
+  `${cursor === 1 ? '❯' : ' '} 1. Ajustar descripción (Recommended)`,
+  '    Nueva PR: la descripción de la tool deja claro que es un saludo.',
+  `${cursor === 2 ? '❯' : ' '} 2. Revertir Marvin y esperar`,
+  '    Marvin vuelve a 3.103.3.',
+  `${cursor === 3 ? '❯' : ' '} 3. Promover tal cual`,
+  'Se acepta el comportamiento actual.',
+  `${cursor === 4 ? '❯' : ' '} 4. ${free}`,
+  R,
+  `${cursor === 5 ? '❯' : ' '} 5. Chat about this`,
+  ''
+]
+const HINT_EDIT = 'Enter to select · Tab/Arrow keys to navigate · ctrl+g to edit in VS Code · Esc to cancel'
+const HINT_PLAIN = 'Enter to select · Tab/Arrow keys to navigate · Esc to cancel'
+
+/** Second question, cursor on the first choice. */
+export const claudeMultiQuestion = [...MULTI_HEAD, ...multiChoices(1, 'Type something.'), HINT_PLAIN]
+/** The digit of the free-text row moved the cursor into its field: nothing typed yet. */
+export const claudeMultiFreeTextFocused = [...MULTI_HEAD, ...multiChoices(4, 'Type something.'), HINT_EDIT]
+/** The screen of job 347dffb0 (dev#2608): every digit sent afterwards was typed into the field. */
+export const claudeMultiFreeTextTyped = [...MULTI_HEAD, ...multiChoices(4, '44111111141154'), HINT_EDIT]
+/** Arrow up out of the field: the typed text stays in the row, digits pick choices again. */
+export const claudeMultiTextLeft = [...MULTI_HEAD, ...multiChoices(3, '44111111141154'), HINT_PLAIN]
+/** After the last question: the review tab. */
+export const claudeMultiReview = [
+  ...ASK_ECHO,
+  R,
+  '←  ☒ Fallo  ☒ Siguiente  ✔ Submit  →',
+  '',
+  'Review your answers',
+  ' ● Is it that?',
+  '   → Yes',
+  ' ● ¿Cómo seguimos?',
+  '   → Ajustar descripción (Recommended)',
+  '❯ 1. Submit answers',
+  '  2. Cancel'
+]
