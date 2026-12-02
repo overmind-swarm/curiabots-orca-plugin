@@ -24,7 +24,9 @@ export const MAX_ENTRIES = 200
 export const DEFAULT_ENTRIES = 100
 export const MAX_CURSOR_CHARS = 512
 /** A single record above this is not parsed (it would be one giant tool output): it shows as an `unparseable` gap. */
-const MAX_LINE_BYTES = 32 * 1024 * 1024
+const MAX_LINE_BYTES = 4 * 1024 * 1024
+/** What a page entry redacts of each field: what it shows plus a margin for a secret that crosses the cut. */
+const REDACT_WINDOW_BYTES = 2 * MAX_FIELD_BYTES
 const BLOCK = 1024 * 1024
 /** A session that started this long before the job is not the job's (clock skew, Orca's own start-up). */
 const START_MARGIN_MS = 60_000
@@ -898,10 +900,12 @@ function finish(e: Omit<TranscriptEntry, 'id' | 'source'>, id: string, source: s
   let truncated = false
   const field = (value: string | undefined): string | undefined => {
     if (value === undefined) return undefined
-    const r = redact(value)
+    // Only what can be shown is redacted, plus a margin so a secret that crosses the cut is still recognised.
+    const head = cutBytes(value, REDACT_WINDOW_BYTES)
+    const r = redact(head)
     redacted += r.count
     const cut = cutBytes(r.text, MAX_FIELD_BYTES)
-    if (cut.length < r.text.length) truncated = true
+    if (cut.length < r.text.length || head.length < value.length) truncated = true
     return cut
   }
   if (out.text !== undefined) out.text = field(out.text)

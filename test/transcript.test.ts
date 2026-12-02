@@ -245,6 +245,34 @@ test('Codex: injected context and developer messages are internal; encrypted rea
   assert.equal(p.entries.find((x) => x.kind === 'tool_result')!.tool!.output, '3 passing')
 })
 
+test('redact runs in linear time on text a bot can make the CLI write (no ReDoS)', () => {
+  const N = 1024 * 1024
+  const hostile = [
+    'Authorization:' + ' '.repeat(N) + 'x',
+    'a.'.repeat(N / 2),
+    'sk-'.repeat(N / 3),
+    'eyJa-'.repeat(N / 5),
+    'KEY'.repeat(N / 3),
+    'aKEY='.repeat(N / 5),
+    'a://b:'.repeat(N / 6),
+    'a+'.repeat(N / 2) + '://',
+    '-----BEGIN ' + 'A '.repeat(N / 2),
+    'https://hooks.slack.com/services/'.repeat(N / 33)
+  ]
+  for (const text of hostile) {
+    const t = performance.now()
+    redact(text)
+    const ms = performance.now() - t
+    // Quadratic rules took seconds at 40 KiB (minutes at 1 MiB); linear ones take tens of ms at 1 MiB.
+    assert.ok(ms < 2000, `${JSON.stringify(text.slice(0, 20))}…: ${ms.toFixed(0)} ms`)
+  }
+  // The shapes still hide what they hid.
+  assert.equal(redact('Authorization:   Bearer abcdefghijklmnopqrstuvwxyz0123').text, 'Authorization:   Bearer [secret hidden: authorization]')
+  assert.equal(redact('x API_KEY="Zq8vT2mLp9Rw4Kd7"').text, 'x API_KEY="[secret hidden: assignment]"')
+  assert.equal(redact('see sk-ant-abcdefghijklmnopqrstuvwxyz').text, 'see [secret hidden: anthropic_key]')
+  assert.equal(redact('postgres://app:s3cr3tPass@db:5432/x').text, 'postgres://app:[secret hidden: url_credentials]@db:5432/x')
+})
+
 test('Copilot CLI: only the user\'s own messages; tool start and completion', async () => {
   const e = home()
   const dir = join(e.home, '.copilot', 'session-state', 'cp-1')
