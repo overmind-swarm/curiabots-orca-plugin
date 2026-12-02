@@ -13,6 +13,9 @@ import type { CommandResult } from './link.ts'
 import { createHash } from 'node:crypto'
 import type { ErrorCode, JobEvent, JobState, Limits, OrcaState } from './wire.ts'
 import { MAX_PROMPT_BYTES, isCommandName, mapState, validateArgs } from './wire.ts'
+import type { ReadTranscriptArgs, ReadTranscriptEntryArgs } from './wire.ts'
+import { TranscriptError, defaultTranscriptEnv, isTranscriptAgent, readTranscript, readTranscriptEntry } from './transcript.ts'
+import type { TranscriptEnv } from './transcript.ts'
 
 /**
  * What a link is capped at when the skill told nothing (no `max_jobs` in `welcome`): the value CuriaBots has always
@@ -93,6 +96,10 @@ export interface JobManagerDeps {
   changed: () => void
   /** The title of the issue an `issue_url` names, or null (no lookup possible, or it failed). Never throws. */
   issueTitle?: (issueUrl: string) => Promise<string | null>
+  /** The user allowed CuriaBots to read the history of this link's jobs (contract §3, «Historial del job»). Absent: never. */
+  transcriptAllowed?: (linkId: string) => boolean
+  /** Where the agents' CLIs keep their sessions; tests point it at a fixture. Absent: this user's home. */
+  transcriptEnv?: TranscriptEnv
 }
 
 /** A leftover folder of a worktree Git no longer registers: Git cannot tell what in it was never committed. */
@@ -241,6 +248,9 @@ export class JobManager {
       case 'usage':
         // Not a job command either: Plugin.usage answers it.
         return fail('internal', 'usage is not a job command')
+      case 'read_transcript':
+      case 'read_transcript_entry':
+        return this.transcript(linkId, name, checked.value as ReadTranscriptArgs | ReadTranscriptEntryArgs)
     }
   }
 
@@ -483,6 +493,70 @@ export class JobManager {
     } catch (error) {
       return mapHostError(error)
     }
+  }
+
+  /**
+   * A page of the job's history, or one field of an entry in full (contract §3, «Historial del job»): read on demand
+   * from the agent CLI's own files, secrets hidden, never stored or logged here. Only with the user's consent for this
+   * link, only for this link's jobs, and only from the job's own worktree on this computer.
+   */
+  private async transcript(
+    linkId: string,
+    name: 'read_transcript' | 'read_transcript_entry',
+    a: ReadTranscriptArgs | ReadTranscriptEntryArgs
+  ): Promise<CommandResult> {
+    const own = this.own(linkId, a.job_id)
+    if ('error' in own) return own.error
+    const job = own.job
+    if (this.d.transcriptAllowed?.(linkId) !== true)
+      return fail('transcript_disabled', 'reading job history is off for this link: turn it on in the CuriaBots panel in Orca')
+    if (!isTranscriptAgent(job.agent)) return fail('transcript_disabled', 'there is no history reader for this agent')
+    if (job.phase === 'creating' || !job.workspace_id) return fail('transcript_unavailable', 'the job has no worktree yet')
+    const where = await this.worktreePath(job)
+    if ('error' in where) return where.error
+    const scope = { agent: job.agent, path: where.path, createdAt: job.created_at }
+    const env = this.d.transcriptEnv ?? defaultTranscriptEnv()
+    try {
+      if (name === 'read_transcript') {
+        const page = await readTranscript(env, scope, a as ReadTranscriptArgs, this.d.now())
+        // Only counts: never the content, the cursor or a path.
+        this.log('transcript.page', { link_id: linkId, job_id: job.job_id, entries: page.entries.length, sources: page.sources.length, redactions: page.redactions })
+        return { ok: true, data: page }
+      }
+      const entry = await readTranscriptEntry(env, scope, a as ReadTranscriptEntryArgs, this.d.now())
+      this.log('transcript.entry', { link_id: linkId, job_id: job.job_id, chars: entry.chunk.length })
+      return { ok: true, data: entry }
+    } catch (error) {
+      if (error instanceof TranscriptError) return fail(error.code, error.message)
+      this.log('transcript.failed', { link_id: linkId, job_id: job.job_id, error_code: errorCode(error) ?? 'error' })
+      return fail('transcript_unavailable', 'the history could not be read on this computer')
+    }
+  }
+
+  /** The job's worktree on this computer: from Orca's workspace list, or its CLI. Another host's worktree is refused. */
+  private async worktreePath(job: JobRecord): Promise<{ path: string } | { error: CommandResult }> {
+    const remote = () => ({ error: fail('transcript_unavailable', 'the job runs on another host: its history is on that computer') })
+    try {
+      const listed = (await this.d.host.call(M.workspaceList, {})) as { workspaces?: { id: string; path?: string; hostId?: string | null }[] }
+      const w = listed.workspaces?.find((x) => x.id === job.workspace_id)
+      if (w) {
+        if (w.hostId && w.hostId !== 'local') return remote()
+        if (typeof w.path === 'string' && w.path.startsWith('/')) return { path: w.path }
+      }
+    } catch {
+      // fall back to the CLI
+    }
+    if (job.host_id && job.host_id !== 'local') return remote()
+    const selector = worktreeSelectorOf(job.workspace_id!)
+    if (selector) {
+      try {
+        const info = await this.d.cli.worktreeShow(selector)
+        if (info.path) return { path: info.path }
+      } catch {
+        // below
+      }
+    }
+    return { error: fail('transcript_unavailable', 'the job\'s worktree was not found') }
   }
 
   private async send(linkId: string, a: { job_id: string; text?: string; enter?: boolean; option?: number }): Promise<CommandResult> {

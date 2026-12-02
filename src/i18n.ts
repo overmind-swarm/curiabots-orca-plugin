@@ -35,6 +35,9 @@ const en = {
   autoAllow: 'Allow added projects automatically',
   autoAllowOnHelp: 'On: when you confirm adding a project in CuriaBots, it is available for jobs on this link.',
   autoAllowOffHelp: 'Off: an added project is available for jobs once you allow it in this panel.',
+  allowTranscript: 'Allow CuriaBots to read job history',
+  allowTranscriptHelp:
+    'When you open a job\'s history in CuriaBots, this computer reads what its agent wrote and sends it, with detected secrets hidden. CuriaBots does not store it, and your agent cannot read it. Only jobs of this link.',
   allowAddNoRoot: 'To turn it on, first set the clone folder ("Clone folder for new projects") in this plugin\'s settings.',
   allowAddBadRoot: 'The clone folder in the settings does not exist or is not an absolute path. Set an existing folder to turn this on.',
   noProjectsFound: 'Orca lists no Git projects.',
@@ -111,6 +114,9 @@ const es: Strings = {
   autoAllow: 'Autorizar automáticamente los proyectos añadidos',
   autoAllowOnHelp: 'Activado: al confirmar el alta de un proyecto en CuriaBots, quedará disponible para trabajos en esta vinculación.',
   autoAllowOffHelp: 'Desactivado: un proyecto añadido estará disponible para trabajos cuando lo autorices en este panel.',
+  allowTranscript: 'Permitir que CuriaBots lea el historial de los jobs',
+  allowTranscriptHelp:
+    'Cuando abres el historial de un job en CuriaBots, este ordenador lee lo que escribió su agente y lo envía, con los secretos detectados ocultos. CuriaBots no lo guarda y tu agente no puede leerlo. Solo los jobs de esta vinculación.',
   allowAddNoRoot: 'Para activarlo, indica antes la carpeta de clonado («Clone folder for new projects») en los ajustes de este plugin.',
   allowAddBadRoot: 'La carpeta de clonado de los ajustes no existe o no es una ruta absoluta. Indica una carpeta existente para activarlo.',
   noProjectsFound: 'Orca no lista ningún proyecto Git.',

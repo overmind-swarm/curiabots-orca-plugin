@@ -18,6 +18,7 @@ declare module 'orca' {
     'link.projects.allowAll': { input: { link_id: string; on: boolean }; output: { ok: boolean } }
     /** Turns "Allow adding projects" on or off for a link (off by default, dev#2424). */
     'link.addProjects.allow': { input: { link_id: string; on: boolean }; output: { ok: boolean } }
+    'link.transcript.allow': { input: { link_id: string; on: boolean }; output: { ok: boolean } }
     /** Turns "Allow added projects automatically" on or off for a link (on by default). */
     'link.addProjects.autoAllow': { input: { link_id: string; on: boolean }; output: { ok: boolean } }
     /** The user approves a project the agent added: "Allow all projects" may include it from now on. */

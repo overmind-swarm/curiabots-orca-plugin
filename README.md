@@ -35,7 +35,7 @@ Orca installs the newest `vX.Y.Z` tag and shows the permissions the plugin asks 
 | `storage:own` | Keep the installation id, links, jobs and the outbox of pending notices. |
 | `settings:own` | Read the plugin settings. |
 
-It does **not** ask for automations or session history, and it never receives shell commands from the cloud: it only understands seven commands (`start_job`, `get_job`, `read_output`, `send`, `stop`, `remove_workspace`, `add_project`; the last one only if you turn it on, see [Add a project](#add-a-project)). `remove_workspace` deletes the worktree of one job, and only that worktree (never the repository's main checkout), with `orca worktree rm`; the CuriaBots app sends it only when you press "Delete" in the job screen and confirm (like `start_job` and `send`, the plugin trusts the linked CuriaBots service for this: it cannot check the confirmation itself). Without "force" Orca refuses to delete a worktree with uncommitted changes, and the local branch is kept unless Orca can prove it is merged.
+It does **not** ask for automations, and it never receives shell commands from the cloud: it only understands nine commands (`start_job`, `get_job`, `read_output`, `send`, `stop`, `remove_workspace`, `add_project`, `read_transcript`, `read_transcript_entry`; `add_project` only if you turn it on, see [Add a project](#add-a-project), and the last two only if you allow job history, see [Job history](#job-history)). `remove_workspace` deletes the worktree of one job, and only that worktree (never the repository's main checkout), with `orca worktree rm`; the CuriaBots app sends it only when you press "Delete" in the job screen and confirm (like `start_job` and `send`, the plugin trusts the linked CuriaBots service for this: it cannot check the confirmation itself). Without "force" Orca refuses to delete a worktree with uncommitted changes, and the local branch is kept unless Orca can prove it is merged.
 
 ## Link an agent
 
@@ -114,13 +114,24 @@ Press **Unlink** (twice, to confirm) in the panel. The token is deleted, the ski
 - Orca restarts (0.13.0): when Orca restarts or reconnects its terminals, the agents keep running but every terminal gets a new id. The plugin follows each job's agent under its new id: it looks in the job's own worktree for the same agent session, or else for the only agent of the job's kind there. If there are two candidates, or Orca does not answer, nothing changes. A job is only reported `stopped` when its worktree has neither its terminal nor an agent that fits, and never during the first minute after the plugin starts, while Orca may still be restoring its terminals. Jobs that an earlier version closed by mistake this way are taken back once the same agent session is seen running again, if CuriaBots accepts it (`job.resume` in `welcome`): CuriaBots gets their current state, marked `resumed`. A job you stopped from CuriaBots never comes back: from 0.13.0 the plugin records it, and for older records, where only CuriaBots knows, CuriaBots answers `resume_refused` and the plugin stops following that job for good. An agent of the same kind that reports another session (one you opened by hand) is never taken for the job's.
 - Agents you open by hand in Orca are never shown to CuriaBots.
 
+## Job history
+
+From 0.14.0 you can review in CuriaBots everything a job's agent did: your instruction, its answers and reasoning summaries, each tool call with its input and output, questions, compactions and errors. Each link has a switch, **Allow CuriaBots to read job history**, **off by default**.
+
+- **Where it comes from.** The agent's own CLI already keeps the conversation on this computer: Claude Code in `~/.claude/projects` (and in the folder of each Orca profile, `~/.config/orca/claude-profiles/*/home`), Codex in `~/.codex/sessions`, Copilot CLI in `~/.copilot/session-state` and OpenCode in `~/.local/share/opencode/opencode.db`. The plugin reads only the sessions of that agent whose working folder is exactly the job's worktree and that started after the job. It never takes a path from the cloud, and a file that links out of those folders is ignored. A job on another host (SSH) has its history on that computer, so it is not available.
+- **When it is read.** Only when you open a job's history in CuriaBots. The plugin reads one page (up to 200 entries, ≤ 200 KiB) and sends it. **CuriaBots does not store it**, and your agent has no tool to read it. Nothing is read while the switch is off.
+- **What does not leave the computer.** The CLI's internal records (system prompt, account data, hooks, token usage) are only counted. Detected secrets are replaced with `[secret hidden: <kind>]` **before** anything is sent: cloud and AI provider keys, GitHub, Slack and Stripe tokens, JWTs, private keys, `Authorization` headers, URLs with credentials, and `*_KEY`, `*_TOKEN`, `*_SECRET` or `PASSWORD` assignments with a random-looking value. Detection by pattern can miss a secret with no recognisable shape. To see a hidden value, open the session in Orca.
+- **Gaps are visible.** Encrypted reasoning, images, records the plugin cannot read and record types it does not know show up where they happen, never silently dropped. A long field is cut to 16 KiB and can be read whole.
+- **How long.** As long as the CLI keeps its files (Claude Code cleans up after 30 days by default) and the plugin knows the job (running jobs and the last 200 closed ones per link). CuriaBots never deletes your CLI's files.
+- `hello` announces `transcript.read:<agent>` for Claude Code, Codex, Copilot CLI and OpenCode only while the switch is on. Turning it on or off reconnects the link.
+
 ## Diagnostics
 
 ```sh
 orca plugin logs overmind-swarm.curiabots
 ```
 
-Logs contain identifiers, sizes and states only: never the token, the code, the instruction or the agent output. Typical lines: `online`, `closed close_code=...`, `reconnect.scheduled`, `start_job.rejected reason=project_not_allowed`, `send.refused`.
+Logs contain identifiers, sizes and states only: never the token, the code, the instruction, the agent output or its history. Typical lines: `online`, `closed close_code=...`, `reconnect.scheduled`, `start_job.rejected reason=project_not_allowed`, `send.refused`.
 
 - *Offline, retrying*: the plugin reconnects with growing delays (1 s up to 5 min). Check your network.
 - *Token rejected*: the link was revoked on the service side. Unlink and link again.
@@ -219,7 +230,7 @@ Orca instala el tag `vX.Y.Z` más reciente y te enseña los permisos que pide el
 | `storage:own` | Guardar el identificador de instalación, las vinculaciones, los jobs y la cola de avisos pendientes. |
 | `settings:own` | Leer los ajustes del plugin. |
 
-**No** pide automatizaciones ni historial de sesiones, y nunca recibe comandos de shell desde la nube: solo entiende siete comandos (`start_job`, `get_job`, `read_output`, `send`, `stop`, `remove_workspace`, `add_project`; el último solo si lo activas, ver [Añadir un proyecto](#añadir-un-proyecto)). `remove_workspace` borra el worktree de un job, y solo ese (nunca el checkout principal del repositorio), con `orca worktree rm`; la app de CuriaBots solo lo envía cuando pulsas «Eliminar» en la pantalla del job y confirmas (como `start_job` y `send`, el plugin confía en el servicio de CuriaBots vinculado para esto: no puede comprobar la confirmación por sí mismo). Sin «forzar», Orca se niega a borrar un worktree con cambios sin confirmar, y la rama local se conserva salvo que Orca demuestre que está integrada.
+**No** pide automatizaciones y nunca recibe comandos de shell desde la nube: solo entiende nueve comandos (`start_job`, `get_job`, `read_output`, `send`, `stop`, `remove_workspace`, `add_project`, `read_transcript`, `read_transcript_entry`; `add_project` solo si lo activas, ver [Añadir un proyecto](#añadir-un-proyecto), y los dos últimos solo si permites el historial, ver [Historial de los jobs](#historial-de-los-jobs)). `remove_workspace` borra el worktree de un job, y solo ese (nunca el checkout principal del repositorio), con `orca worktree rm`; la app de CuriaBots solo lo envía cuando pulsas «Eliminar» en la pantalla del job y confirmas (como `start_job` y `send`, el plugin confía en el servicio de CuriaBots vinculado para esto: no puede comprobar la confirmación por sí mismo). Sin «forzar», Orca se niega a borrar un worktree con cambios sin confirmar, y la rama local se conserva salvo que Orca demuestre que está integrada.
 
 ### Vincular un agente
 
@@ -298,13 +309,24 @@ Pulsa **Desvincular** (dos veces, para confirmar) en el panel. Se borra el token
 - Reinicios de Orca (0.13.0): cuando Orca se reinicia o reconecta sus terminales, los agentes siguen funcionando, pero cada terminal recibe un id nuevo. El plugin sigue al agente de cada trabajo con su id nuevo: busca en el worktree del propio trabajo la misma sesión del agente o, si no la encuentra, el único agente del mismo tipo. Si hay dos candidatos, u Orca no responde, no cambia nada. Un trabajo solo se da por `stopped` cuando en su worktree no queda ni su terminal ni un agente que encaje, y nunca durante el primer minuto tras arrancar el plugin, mientras Orca puede estar restaurando sus terminales. Los trabajos que una versión anterior cerró así por error se recuperan en cuanto vuelve a verse en marcha la misma sesión del agente, si CuriaBots lo acepta (`job.resume` en `welcome`): CuriaBots recibe su estado actual, marcado como `resumed`. Un trabajo que paraste desde CuriaBots no vuelve nunca: desde 0.13.0 el plugin lo anota, y en los registros anteriores, donde solo CuriaBots lo sabe, CuriaBots responde `resume_refused` y el plugin deja de seguir ese trabajo para siempre. Un agente del mismo tipo con otra sesión (uno que abriste a mano) nunca se toma por el del trabajo.
 - Los agentes que abres a mano en Orca no se muestran nunca a CuriaBots.
 
+### Historial de los jobs
+
+Desde 0.14.0 puedes revisar en CuriaBots todo lo que hizo el agente de un job: tu instrucción, sus respuestas y resúmenes de razonamiento, cada llamada a herramienta con su entrada y su salida, preguntas, compactaciones y errores. Cada vinculación tiene un interruptor, **Permitir que CuriaBots lea el historial de los jobs**, **apagado por defecto**.
+
+- **De dónde sale.** El propio CLI del agente ya guarda la conversación en este ordenador: Claude Code en `~/.claude/projects` (y en la carpeta de cada perfil de Orca, `~/.config/orca/claude-profiles/*/home`), Codex en `~/.codex/sessions`, Copilot CLI en `~/.copilot/session-state` y OpenCode en `~/.local/share/opencode/opencode.db`. El plugin solo lee las sesiones de ese agente cuya carpeta de trabajo es exactamente el worktree del job y que empezaron después del job. Nunca toma una ruta de la nube, e ignora un fichero que enlace fuera de esas carpetas. El historial de un job en otro host (SSH) está en ese ordenador, así que no está disponible.
+- **Cuándo se lee.** Solo cuando abres el historial de un job en CuriaBots. El plugin lee una página (hasta 200 entradas, ≤ 200 KiB) y la envía. **CuriaBots no lo guarda** y tu agente no tiene ninguna herramienta para leerlo. Con el interruptor apagado no se lee nada.
+- **Qué no sale del ordenador.** Los registros internos del CLI (prompt de sistema, datos de la cuenta, hooks, uso de tokens) solo se cuentan. Los secretos detectados se sustituyen por `[secret hidden: <tipo>]` **antes** de enviar nada: claves de proveedores de nube y de IA, tokens de GitHub, Slack y Stripe, JWT, claves privadas, cabeceras `Authorization`, URLs con credenciales y asignaciones `*_KEY`, `*_TOKEN`, `*_SECRET` o `PASSWORD` con un valor de aspecto aleatorio. La detección por patrones puede dejar pasar un secreto sin forma reconocible. Para ver un valor oculto, abre la sesión en Orca.
+- **Los huecos se ven.** El razonamiento cifrado, las imágenes, los registros que el plugin no puede leer y los tipos de registro que no conoce aparecen donde ocurren; nunca se descartan en silencio. Un campo largo se recorta a 16 KiB y se puede leer entero.
+- **Cuánto tiempo.** Mientras el CLI conserve sus ficheros (Claude Code los limpia a los 30 días por defecto) y el plugin conozca el job (los vivos y los últimos 200 cerrados por vinculación). CuriaBots nunca borra los ficheros de tu CLI.
+- `hello` anuncia `transcript.read:<agente>` para Claude Code, Codex, Copilot CLI y OpenCode solo con el interruptor encendido. Encenderlo o apagarlo reconecta la vinculación.
+
 ### Diagnóstico
 
 ```sh
 orca plugin logs overmind-swarm.curiabots
 ```
 
-Los logs contienen solo identificadores, tamaños y estados: nunca el token, el código, la instrucción ni la salida del agente. Líneas típicas: `online`, `closed close_code=...`, `reconnect.scheduled`, `start_job.rejected reason=project_not_allowed`, `send.refused`.
+Los logs contienen solo identificadores, tamaños y estados: nunca el token, el código, la instrucción, la salida del agente ni su historial. Líneas típicas: `online`, `closed close_code=...`, `reconnect.scheduled`, `start_job.rejected reason=project_not_allowed`, `send.refused`.
 
 - *Desconectado, reintentando*: el plugin reconecta con esperas crecientes (de 1 s a 5 min). Revisa la red.
 - *Token rechazado*: la vinculación se revocó en el servicio. Desvincula y vuelve a vincular.

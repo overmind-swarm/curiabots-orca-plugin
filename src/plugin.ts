@@ -17,6 +17,8 @@ import type { LinkStatus, SocketLike, Timing } from './link.ts'
 import { Store, TokenVault, toProjectRefs } from './store.ts'
 import type { AllowedProject, LinkRecord } from './store.ts'
 import { errorCode, errorMessage } from './util.ts'
+import { TRANSCRIPT_AGENTS } from './transcript.ts'
+import type { TranscriptEnv } from './transcript.ts'
 import { isAbsolute, join, sep } from 'node:path'
 import { LINK_ID, validateArgs } from './wire.ts'
 import type { ErrorCode, ProjectRef } from './wire.ts'
@@ -48,6 +50,8 @@ export interface PluginDeps {
   fs?: FsPort
   /** Runs git (clone only); tests replace it. */
   git?: GitFn
+  /** Where the agents' CLIs keep their sessions (job history); tests point it at a fixture. */
+  transcriptEnv?: TranscriptEnv
   timing: Timing
   jobTiming: JobTiming
   random: () => number
@@ -69,6 +73,8 @@ export type LinkView = {
   allow_add_projects: boolean
   /** A project this link adds is allowed for jobs when the user confirms it in CuriaBots (on by default). */
   auto_allow_added_projects: boolean
+  /** CuriaBots may read the history of this link's jobs when the user opens it (off by default, dev#2616). */
+  allow_transcript: boolean
   link_name: string | null
   token_in_storage: boolean
 }
@@ -164,6 +170,8 @@ export class Plugin {
       timing: d.jobTiming,
       now: d.now,
       canResume: (linkId) => this.resumeLinks.has(linkId),
+      transcriptAllowed: (linkId) => this.store.link(linkId)?.allow_transcript === true,
+      ...(d.transcriptEnv ? { transcriptEnv: d.transcriptEnv } : {}),
       eligibleProjects: () => this.eligibleProjects(),
       publish: (linkId, event) => this.publish(linkId, event),
       changed: () => this.changed(),
@@ -244,6 +252,8 @@ export class Plugin {
           if (this.store.link(link.link_id)?.auto_allow_added_projects !== false) capabilities.push(ADD_PROJECT_AUTO_ALLOW_CAPABILITY)
         }
         capabilities.push(ISSUE_TITLE_CAPABILITY)
+        // The history of the jobs, only with the user's consent for this link (dev#2616). It does not need the CLI.
+        if (this.store.link(link.link_id)?.allow_transcript === true) capabilities.push(...TRANSCRIPT_AGENTS.map((agent) => `transcript.read:${agent}`))
         return { orca_version: cli?.orcaVersion ?? 'unknown', capabilities }
       },
       projectRefs: () => this.projectRefsOf(link.link_id),
@@ -296,6 +306,7 @@ export class Plugin {
       allow_all_projects: l.allow_all_projects === true,
       allow_add_projects: l.allow_add_projects === true,
       auto_allow_added_projects: l.auto_allow_added_projects !== false,
+      allow_transcript: l.allow_transcript === true,
       link_name: l.link_name ?? null,
       token_in_storage: Boolean(l.token_in_storage)
     }))
@@ -649,6 +660,27 @@ export class Plugin {
     link.allow_add_projects = on === true
     await this.store.saveLinks()
     this.log('projects.allow_add', { link_id: linkId, on: link.allow_add_projects })
+    const conn = this.conns.get(linkId)
+    if (conn) {
+      this.conns.delete(linkId)
+      conn.stop(false)
+      await this.connect(link)
+    }
+    this.changed()
+    return true
+  }
+
+  /**
+   * Turns "Allow CuriaBots to read job history" on or off for a link (off by default, dev#2616). The link reconnects so
+   * that its `hello` announces it (`transcript.read:<agent>`) or stops announcing it; the skill follows `hello`.
+   */
+  async setAllowTranscript(linkId: string, on: boolean): Promise<boolean> {
+    const link = this.store.link(linkId)
+    if (!link || link.revoked) return false
+    if ((link.allow_transcript === true) === (on === true)) return true
+    link.allow_transcript = on === true
+    await this.store.saveLinks()
+    this.log('transcript.allow', { link_id: linkId, on: link.allow_transcript })
     const conn = this.conns.get(linkId)
     if (conn) {
       this.conns.delete(linkId)
