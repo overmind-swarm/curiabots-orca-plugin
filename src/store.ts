@@ -43,6 +43,11 @@ export interface LinkRecord {
    * the panel.
    */
   auto_allow_added_projects?: boolean
+  /**
+   * The user allowed CuriaBots to read the history of this link's jobs (contract §3, «Historial del job», dev#2616).
+   * Off by default and absent in links saved before 0.14.0 = off.
+   */
+  allow_transcript?: boolean
   /** Name of the link in CuriaBots, if the server sent it in `welcome`. */
   link_name?: string
   created_at: number
@@ -117,6 +122,7 @@ export class Store {
       link.allow_all_projects = link.allow_all_projects === true
       link.allow_add_projects = link.allow_add_projects === true
       link.auto_allow_added_projects = link.auto_allow_added_projects !== false
+      link.allow_transcript = link.allow_transcript === true
       if (!Array.isArray(link.allowed_projects)) link.allowed_projects = []
     }
     for (const link of this.links) {

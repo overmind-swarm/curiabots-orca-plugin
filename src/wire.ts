@@ -8,6 +8,12 @@ export const MAX_MESSAGE_BYTES = 256 * 1024
 export const MAX_PROMPT_BYTES = 16 * 1024
 export const MAX_SEND_BYTES = 16 * 1024
 export const MAX_TAIL_LINES = 400
+export const MAX_TRANSCRIPT_ENTRIES = 200
+export const DEFAULT_TRANSCRIPT_ENTRIES = 100
+/** A history cursor: opaque base64url, at most 512 characters (contract §3). */
+const CURSOR = /^[A-Za-z0-9_-]{1,512}$/
+/** A history entry id: `<agent>:<session>~<position>~<index>`. */
+const ENTRY_ID = /^(?:claude|codex|copilot|opencode):[A-Za-z0-9_-]{1,100}~[0-9A-Za-z:_-]{1,120}~\d{1,4}$/
 
 export type ErrorCode =
   | 'forbidden'
@@ -23,6 +29,9 @@ export type ErrorCode =
   | 'has_changes'
   | 'agent_unavailable'
   | 'conflict'
+  | 'transcript_disabled'
+  | 'transcript_unavailable'
+  | 'cursor_invalid'
   | 'internal'
 
 export type JobState =
@@ -64,7 +73,17 @@ export interface Limits {
   max_prompt_bytes?: number
 }
 
-export type CommandName = 'start_job' | 'get_job' | 'read_output' | 'send' | 'stop' | 'remove_workspace' | 'add_project' | 'usage'
+export type CommandName =
+  | 'start_job'
+  | 'get_job'
+  | 'read_output'
+  | 'send'
+  | 'stop'
+  | 'remove_workspace'
+  | 'add_project'
+  | 'usage'
+  | 'read_transcript'
+  | 'read_transcript_entry'
 
 export interface StartJobArgs {
   job_id: string
@@ -108,6 +127,20 @@ export interface AddProjectArgs {
   url: string
   directory?: string
 }
+/** A page of the job's history (contract §3, «Historial del job»). No `cursor`: from the end (`backward`) or the start. */
+export interface ReadTranscriptArgs {
+  job_id: string
+  cursor?: string
+  direction: 'backward' | 'forward'
+  max_entries: number
+}
+/** The full content of one field of one history entry, from `offset` (characters). */
+export interface ReadTranscriptEntryArgs {
+  job_id: string
+  entry_id: string
+  field: 'text' | 'input' | 'output'
+  offset: number
+}
 export interface CommandArgsMap {
   start_job: StartJobArgs
   get_job: JobArgs
@@ -117,6 +150,8 @@ export interface CommandArgsMap {
   remove_workspace: RemoveWorkspaceArgs
   add_project: AddProjectArgs
   usage: Record<string, never>
+  read_transcript: ReadTranscriptArgs
+  read_transcript_entry: ReadTranscriptEntryArgs
 }
 
 export type ServerMessage =
@@ -307,6 +342,25 @@ function validateAny(name: CommandName, args: unknown, maxPromptBytes: number): 
       if (args.force !== undefined && args.force !== null && typeof args.force !== 'boolean') return bad('invalid force')
       return { ok: true, value: { job_id: id.value, force: args.force === true } }
     }
+    case 'read_transcript': {
+      const cursor = args.cursor
+      if (cursor !== undefined && cursor !== null && (typeof cursor !== 'string' || !CURSOR.test(cursor))) return bad('invalid cursor')
+      const dir = args.direction ?? 'backward'
+      if (dir !== 'backward' && dir !== 'forward') return bad('invalid direction')
+      const n = args.max_entries ?? DEFAULT_TRANSCRIPT_ENTRIES
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) return bad('invalid max_entries')
+      return {
+        ok: true,
+        value: { job_id: id.value, ...(typeof cursor === 'string' ? { cursor } : {}), direction: dir, max_entries: Math.min(n, MAX_TRANSCRIPT_ENTRIES) }
+      }
+    }
+    case 'read_transcript_entry': {
+      if (typeof args.entry_id !== 'string' || !ENTRY_ID.test(args.entry_id)) return bad('invalid entry_id')
+      if (args.field !== 'text' && args.field !== 'input' && args.field !== 'output') return bad('invalid field')
+      const offset = args.offset ?? 0
+      if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0) return bad('invalid offset')
+      return { ok: true, value: { job_id: id.value, entry_id: args.entry_id, field: args.field, offset } }
+    }
     case 'read_output': {
       const n = args.tail_lines
       if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) return bad('invalid tail_lines')
@@ -378,7 +432,18 @@ function validateAddProject(args: Record<string, unknown>): Checked<AddProjectAr
   return { ok: true, value: { url: args.url as string, directory: dir } }
 }
 
-export const COMMAND_NAMES: readonly CommandName[] = ['start_job', 'get_job', 'read_output', 'send', 'stop', 'remove_workspace', 'add_project', 'usage']
+export const COMMAND_NAMES: readonly CommandName[] = [
+  'start_job',
+  'get_job',
+  'read_output',
+  'send',
+  'stop',
+  'remove_workspace',
+  'add_project',
+  'usage',
+  'read_transcript',
+  'read_transcript_entry'
+]
 export function isCommandName(name: string): name is CommandName {
   return (COMMAND_NAMES as readonly string[]).includes(name)
 }

@@ -112,6 +112,11 @@ async function setAllowAdd(link: LinkView, on: boolean): Promise<void> {
   await refresh()
 }
 
+async function setAllowTranscript(link: LinkView, on: boolean): Promise<void> {
+  await plugin.request('link.transcript.allow', { link_id: link.link_id, on })
+  await refresh()
+}
+
 async function setAutoAllow(link: LinkView, on: boolean): Promise<void> {
   await plugin.request('link.addProjects.autoAllow', { link_id: link.link_id, on })
   await refresh()
@@ -204,6 +209,7 @@ function linkCard(link: LinkView) {
           </Collapsible>
         ) : null}
         {!revoked ? addProjectsSection(link, t) : null}
+        {!revoked ? transcriptSection(link, t) : null}
         <Row gap="xs">
           <Button variant={asking ? 'solid' : 'outline'} tone="danger" size="sm" onPress={() => void unlink(link.link_id)}>
             {revoked ? t.remove : asking ? t.unlinkConfirm : t.unlink}
@@ -216,6 +222,16 @@ function linkCard(link: LinkView) {
         </Row>
       </Stack>
     </Card>
+  )
+}
+
+/** "Allow CuriaBots to read job history" (dev#2616): off by default; the history is read only when the user opens it. */
+function transcriptSection(link: LinkView, t: ReturnType<typeof strings>) {
+  return (
+    <Stack gap="xs">
+      <Switch label={t.allowTranscript} checked={link.allow_transcript} onChange={(on: boolean) => void setAllowTranscript(link, on)} />
+      <Text muted size="xs">{t.allowTranscriptHelp}</Text>
+    </Stack>
   )
 }
 
