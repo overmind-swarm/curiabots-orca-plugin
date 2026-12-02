@@ -18,12 +18,12 @@ interface Rule {
 // Linear time on any input (a transcript is text a bot can make the CLI write): a rule whose token may hold
 // `-`, `.` or `/` starts only where that token class does not go on to the left (a lookbehind, not `\b`, which
 // would give a start at every `-` of `sk-sk-sk-…` and a quadratic rescan), no two adjacent unbounded `\s*`,
-// and the parts that may backtrack are bounded.
+// and the parts that may backtrack are bounded. Quotes may come escaped (`\"`): a tool's input is JSON text.
 const RULES: Rule[] = [
   { kind: 'private_key', re: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g },
   { kind: 'aws_key', re: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
   { kind: 'google_api_key', re: /(?<![0-9A-Za-z_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g },
-  { kind: 'gcp_service_account', re: /"private_key_id"[ \t]*:[ \t]*"([0-9a-f]{40})"/g, group: 1 },
+  { kind: 'gcp_service_account', re: /\\?"private_key_id\\?"[ \t]*:[ \t]*\\?"([0-9a-f]{40})/g, group: 1 },
   { kind: 'github_token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{60,255})\b/g },
   { kind: 'gitlab_token', re: /(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{20,}/g },
   { kind: 'anthropic_key', re: /(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}/g },
@@ -33,12 +33,12 @@ const RULES: Rule[] = [
   { kind: 'stripe_key', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
   { kind: 'npm_token', re: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { kind: 'jwt', re: /(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
-  { kind: 'authorization', re: /\b(Authorization|Proxy-Authorization)(["']?[ \t]*[:=](?:[ \t]*\r?\n)?[ \t]*["']?)(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?([A-Za-z0-9._~+/=-]{8,})/gi, group: 3 },
+  { kind: 'authorization', re: /\b(Authorization|Proxy-Authorization)((?:\\?["'])?[ \t]*[:=](?:[ \t]*\r?\n)?[ \t]*(?:\\?["'])?)(?:(?:Bearer|Basic|Token|Bot)[ \t]+)?([A-Za-z0-9._~+/=-]{8,})/gi, group: 3 },
   { kind: 'bearer', re: /\bBearer[ \t]+([A-Za-z0-9._~+/-]{20,}=*)/g, group: 1 },
   { kind: 'url_credentials', re: /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@'"]{1,256}:)([^\s@/'"]{3,256})@/gi, group: 2 },
   {
     kind: 'assignment',
-    re: /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS?)[A-Za-z0-9_]{0,64})(["']?[ \t]*[:=][ \t]*["']?)([^\s"'`,;}{)]{8,})/gi,
+    re: /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS?)[A-Za-z0-9_]{0,64})((?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)([^\s"'`,;}{)\\]{8,})/gi,
     group: 3
   }
 ]

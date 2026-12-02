@@ -687,7 +687,10 @@ async function uniqueRoots(candidates: (string | undefined)[]): Promise<string[]
   return out
 }
 
-/** The first lines of a file (to find the session's working directory and start), parsed. */
+/**
+ * The first lines of a file (to find the session's working directory and start), parsed. When the first line does not
+ * fit in `maxBytes` (a first prompt with a large paste or an image), its leading keys are still read from the raw text.
+ */
 async function head(file: string, maxBytes = 256 * 1024, maxLines = 40): Promise<unknown[]> {
   const fh = await open(file, 'r')
   try {
@@ -702,6 +705,22 @@ async function head(file: string, maxBytes = 256 * 1024, maxLines = 40): Promise
       start = nl + 1
       nl = buf.indexOf(10, start)
     }
+    if (out.length === 0 && bytesRead > 0) {
+      const raw = buf.subarray(0, Math.min(bytesRead, maxBytes)).toString('utf8')
+      const pick = (key: string): string | undefined => {
+        // An unescaped `"key":"…"`: a key of the record itself, not text inside one of its strings (those come escaped).
+        const m = new RegExp(`(?<!\\\\)"${key}"[ \\t]*:[ \\t]*"((?:[^"\\\\]|\\\\.){0,4096})"`).exec(raw)
+        if (!m) return undefined
+        try {
+          return JSON.parse(`"${m[1]}"`) as string
+        } catch {
+          return undefined
+        }
+      }
+      const cwd = pick('cwd')
+      const timestamp = pick('timestamp')
+      if (cwd !== undefined) out.push({ cwd, ...(timestamp ? { timestamp } : {}) })
+    }
     return out
   } finally {
     await fh.close()
@@ -709,6 +728,10 @@ async function head(file: string, maxBytes = 256 * 1024, maxLines = 40): Promise
 }
 
 const SESSION_ID = /^[A-Za-z0-9_-]{1,100}$/
+/** Cursor position «the end of this source», for a backward page that finished the next one. */
+const END = 'end'
+/** At most this many distinct unknown record types are named in `omitted.unknown`; the rest are counted under `?`. */
+const MAX_UNKNOWN_TYPES = 16
 const since = (scope: JobScope) => scope.createdAt - START_MARGIN_MS
 
 async function identity(file: string): Promise<{ identity: string; mtime: number }> {
@@ -931,11 +954,21 @@ interface Acc {
   omitted: Omitted
   redactions: number
 }
+function capUnknown(u: Record<string, number>): void {
+  const keys = Object.keys(u)
+  if (keys.length <= MAX_UNKNOWN_TYPES) return
+  for (const k of keys.slice(MAX_UNKNOWN_TYPES - 1)) {
+    if (k === '?') continue
+    u['?'] = (u['?'] ?? 0) + u[k]!
+    delete u[k]
+  }
+}
 const emptyOmitted = (): Omitted => ({ internal: 0, unparseable: 0, unknown: {} })
 function mergeOmitted(into: Omitted, from: Omitted): void {
   into.internal += from.internal
   into.unparseable += from.unparseable
   for (const [k, n] of Object.entries(from.unknown)) into.unknown[k] = (into.unknown[k] ?? 0) + n
+  capUnknown(into.unknown)
 }
 /** Bytes a record took on disk (a database row counts as a small fixed amount). */
 const recBytes = (rec: Rec): number => (/^\d+$/.test(rec.after) ? Number(rec.after) - Number(rec.before) : 256)
@@ -950,6 +983,7 @@ function recordEntries(src: Source, rec: Rec, omitted: TranscriptPage['omitted']
   if (norm.internal) omitted.internal++
   if (norm.unknown) {
     omitted.unknown[norm.unknown] = (omitted.unknown[norm.unknown] ?? 0) + 1
+    capUnknown(omitted.unknown)
     return { entries: [finish(gap('unknown', norm.unknown), `${src.key}~${rec.pos}~0`, src.key)], norm }
   }
   return { entries: norm.entries.map((e, k) => finish(e, `${src.key}~${rec.pos}~${k}`, src.key)), norm }
@@ -1000,14 +1034,23 @@ export async function readTranscript(e: TranscriptEnv, scope: JobScope, args: Re
       views[si]!.reason = 'source_rewritten'
       throw new TranscriptError('cursor_invalid', 'the session file was rewritten')
     }
-    if (!(await backendOf(src).valid(src, c.p))) throw new TranscriptError('cursor_invalid', 'the cursor no longer points into the session')
-    boundary = c.p
+    if (c.p === END) {
+      // «Everything of this source, from its end»: only a backward page that delivered the next source's start gives it.
+      if (args.direction !== 'backward') throw new TranscriptError('cursor_invalid', 'this cursor only reads backward')
+      boundary = null
+    } else {
+      if (!(await backendOf(src).valid(src, c.p))) throw new TranscriptError('cursor_invalid', 'the cursor no longer points into the session')
+      boundary = c.p
+    }
   } else {
     si = args.direction === 'forward' ? 0 : sources.length - 1
     boundary = null
   }
 
-  const full = () => acc.entries.length >= max || acc.bytes >= MAX_PAGE_BYTES
+  // The entries get what the page leaves after its other fields: two cursors, the sources (each may gain a reason) and
+  // `omitted` (its unknown types are capped), so the whole serialized page stays within MAX_PAGE_BYTES.
+  const budget = MAX_PAGE_BYTES - (byteLength(JSON.stringify(views)) + views.length * 40 + 2 * MAX_CURSOR_CHARS + 2048)
+  const full = () => acc.entries.length >= max || acc.bytes >= budget
   let readBytes = 0
   let complete = true
 
@@ -1039,7 +1082,7 @@ export async function readTranscript(e: TranscriptEnv, scope: JobScope, args: Re
             const { entries, norm } = recordEntries(src, rec, omitted)
             const out = isRewind(norm, prev) ? [rewind(src, rec), ...entries] : entries
             const size = sizeOf(out)
-            if (acc.entries.length > 0 && out.length > 0 && (acc.entries.length + out.length > max || acc.bytes + size > MAX_PAGE_BYTES)) {
+            if (acc.entries.length > 0 && out.length > 0 && (acc.entries.length + out.length > max || acc.bytes + size > budget)) {
               stopped = true
               break
             }
@@ -1115,7 +1158,7 @@ export async function readTranscript(e: TranscriptEnv, scope: JobScope, args: Re
           const g = groups[i]!
           const size = sizeOf(g.out)
           const total = acc.entries.length + chunk.reduce((n, c) => n + c.length, 0)
-          if (total > 0 && g.out.length > 0 && (total + g.out.length > max || acc.bytes + chunkBytes + size > MAX_PAGE_BYTES)) {
+          if (total > 0 && g.out.length > 0 && (total + g.out.length > max || acc.bytes + chunkBytes + size > budget)) {
             stopped = true
             break
           }
@@ -1135,17 +1178,25 @@ export async function readTranscript(e: TranscriptEnv, scope: JobScope, args: Re
           break
         }
       }
+      let delivered = false
       if (start) {
+        // The source's start marker goes only if it fits; otherwise the next page (from this source's start) brings it.
         const s = sourceStart(src)
         const size = sizeOf([s])
-        chunk.unshift([s])
-        chunkBytes += size
+        const total = acc.entries.length + chunk.reduce((n, c) => n + c.length, 0)
+        if (total === 0 || (total + 1 <= max && acc.bytes + chunkBytes + size <= budget)) {
+          chunk.unshift([s])
+          chunkBytes += size
+          delivered = true
+        }
       }
       acc.entries.unshift(...chunk.flat())
       acc.bytes += chunkBytes
       firstPos = { si, boundary: localFirst ?? boundary ?? (src.db ? 'b:0:0' : '0') }
-      if (!start) break
+      if (!delivered) break
+      // Done with this source, start marker included: the page goes on with the previous source from its end.
       if (si === 0) atStart = true
+      else firstPos = { si: si - 1, boundary: END }
     } catch (error) {
       if (error instanceof TranscriptError) throw error
       views[si]!.readable = false
