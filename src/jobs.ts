@@ -11,6 +11,7 @@ import { readSelector } from './options.ts'
 import type { ScreenOption, ScreenSelector } from './options.ts'
 import type { CommandResult } from './link.ts'
 import { createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import type { ErrorCode, JobEvent, JobState, Limits, OrcaState } from './wire.ts'
 import { MAX_PROMPT_BYTES, isCommandName, mapState, validateArgs } from './wire.ts'
 import type { ReadTranscriptArgs, ReadTranscriptEntryArgs } from './wire.ts'
@@ -153,6 +154,12 @@ export class JobManager {
   private answered = new Map<string, { key: string; n: number }>()
   private inflight = new Map<string, Promise<CommandResult>>()
   private reconcileTimer: ReturnType<typeof setInterval> | null = null
+  /**
+   * Per job, the local worktree path its history is read from (issue #33): resolving it asks Orca for every worktree
+   * (`git worktree list`, hundreds of ms with ~100 worktrees) and it does not change while the job lives. Memory only;
+   * used only while the job keeps that workspace and the folder still exists, dropped when the worktree is removed.
+   */
+  private worktrees = new Map<string, { workspaceId: string; path: string }>()
   private startedAt = 0
 
   private d: JobManagerDeps
@@ -187,6 +194,7 @@ export class JobManager {
       const t = this.timers.get(job.job_id)
       if (t) clearTimeout(t)
       this.timers.delete(job.job_id)
+      this.worktrees.delete(job.job_id)
     }
   }
 
@@ -505,6 +513,7 @@ export class JobManager {
     name: 'read_transcript' | 'read_transcript_entry',
     a: ReadTranscriptArgs | ReadTranscriptEntryArgs
   ): Promise<CommandResult> {
+    const started = this.d.now()
     const own = this.own(linkId, a.job_id)
     if ('error' in own) return own.error
     const job = own.job
@@ -513,28 +522,54 @@ export class JobManager {
     if (!isTranscriptAgent(job.agent)) return fail('transcript_disabled', 'there is no history reader for this agent')
     if (job.phase === 'creating' || !job.workspace_id) return fail('transcript_unavailable', 'the job has no worktree yet')
     const where = await this.worktreePath(job)
-    if ('error' in where) return where.error
+    const resolved = this.d.now()
+    // Durations only (issue #33): never the content, the cursor or a path.
+    const timing = (end = this.d.now()) => ({
+      path_ms: Math.round(resolved - started),
+      read_ms: Math.round(end - resolved),
+      total_ms: Math.round(end - started),
+      path_cached: 'cached' in where ? where.cached : undefined
+    })
+    if ('error' in where) {
+      this.log('transcript.failed', { link_id: linkId, job_id: job.job_id, error_code: 'worktree', ...timing() })
+      return where.error
+    }
     const scope = { agent: job.agent, path: where.path, createdAt: job.created_at }
     const env = this.d.transcriptEnv ?? defaultTranscriptEnv()
     try {
       if (name === 'read_transcript') {
         const page = await readTranscript(env, scope, a as ReadTranscriptArgs, this.d.now())
-        // Only counts: never the content, the cursor or a path.
-        this.log('transcript.page', { link_id: linkId, job_id: job.job_id, entries: page.entries.length, sources: page.sources.length, redactions: page.redactions })
+        this.log('transcript.page', { link_id: linkId, job_id: job.job_id, entries: page.entries.length, sources: page.sources.length, redactions: page.redactions, ...timing() })
         return { ok: true, data: page }
       }
       const entry = await readTranscriptEntry(env, scope, a as ReadTranscriptEntryArgs, this.d.now())
-      this.log('transcript.entry', { link_id: linkId, job_id: job.job_id, chars: entry.chunk.length })
+      this.log('transcript.entry', { link_id: linkId, job_id: job.job_id, chars: entry.chunk.length, ...timing() })
       return { ok: true, data: entry }
     } catch (error) {
+      const code = error instanceof TranscriptError ? error.code : (errorCode(error) ?? 'error')
+      this.log('transcript.failed', { link_id: linkId, job_id: job.job_id, error_code: code, ...timing() })
       if (error instanceof TranscriptError) return fail(error.code, error.message)
-      this.log('transcript.failed', { link_id: linkId, job_id: job.job_id, error_code: errorCode(error) ?? 'error' })
       return fail('transcript_unavailable', 'the history could not be read on this computer')
     }
   }
 
-  /** The job's worktree on this computer: from Orca's workspace list, or its CLI. Another host's worktree is refused. */
-  private async worktreePath(job: JobRecord): Promise<{ path: string } | { error: CommandResult }> {
+  /**
+   * The job's worktree on this computer: remembered from an earlier page while the job keeps that workspace and the
+   * folder still exists; else from Orca's workspace list, or its CLI. Another host's worktree is refused (never cached).
+   */
+  private async worktreePath(job: JobRecord): Promise<{ path: string; cached: boolean } | { error: CommandResult }> {
+    const workspaceId = job.workspace_id!
+    const known = this.worktrees.get(job.job_id)
+    if (known) {
+      if (known.workspaceId === workspaceId && (await isDirectory(known.path))) return { path: known.path, cached: true }
+      this.worktrees.delete(job.job_id)
+    }
+    const found = await this.resolveWorktreePath(job)
+    if ('path' in found) this.worktrees.set(job.job_id, { workspaceId, path: found.path })
+    return 'path' in found ? { path: found.path, cached: false } : found
+  }
+
+  private async resolveWorktreePath(job: JobRecord): Promise<{ path: string } | { error: CommandResult }> {
     const remote = () => ({ error: fail('transcript_unavailable', 'the job runs on another host: its history is on that computer') })
     try {
       const listed = (await this.d.host.call(M.workspaceList, {})) as { workspaces?: { id: string; path?: string; hostId?: string | null }[] }
@@ -953,6 +988,7 @@ export class JobManager {
    */
   private close(job: JobRecord, phase: 'stopped' | 'gone', reason?: 'stop' | 'terminal_lost'): void {
     job.phase = phase
+    if (phase === 'gone') this.worktrees.delete(job.job_id)
     if (phase === 'stopped' && reason) job.stop_reason = reason
     job.updated_at = this.d.now()
     const t = this.timers.get(job.job_id)
@@ -1038,6 +1074,9 @@ export class JobManager {
   onWorkspaceRemoved(payload: { workspaceId?: string; workspaceListId?: string }): void {
     for (const link of this.d.store.links) {
       for (const job of Object.values(this.d.store.jobsOf(link.link_id))) {
+        if (job.workspace_id && (job.workspace_id === payload.workspaceListId || job.workspace_id === payload.workspaceId)) {
+          this.worktrees.delete(job.job_id)
+        }
         if (job.phase !== 'running' || !job.workspace_id) continue
         if (job.workspace_id === payload.workspaceListId || job.workspace_id === payload.workspaceId) {
           this.markGone(job, 'workspace_removed')
@@ -1258,4 +1297,13 @@ function startData(job: JobRecord): Record<string, unknown> {
 /** Identity of a report: state, Orca's own state (a permission is not a question), the excerpt and the options. */
 function excerptHash(state: string, orca: string | null, excerpt: string | undefined, options: ScreenOption[] = []): string {
   return createHash('sha256').update(`${state}\n${orca ?? ''}\n${EXCERPT_STATES.has(state as JobState) ? normalizeExcerpt(excerpt ?? '') : ''}\n${options.map((o) => `${o.n}:${o.label}`).join('|')}`).digest('hex').slice(0, 16)
+}
+
+/** The folder is still there (a remembered worktree path is used only then). */
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch {
+    return false
+  }
 }

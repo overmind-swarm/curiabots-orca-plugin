@@ -124,6 +124,7 @@ From 0.14.0 you can review in CuriaBots everything a job's agent did: your instr
 - **Gaps are visible.** Encrypted reasoning, images, records the plugin cannot read and record types it does not know show up where they happen, never silently dropped. A long field is cut to 16 KiB and can be read whole.
 - **How long.** As long as the CLI keeps its files (Claude Code cleans up after 30 days by default) and the plugin knows the job (running jobs and the last 200 closed ones per link). CuriaBots never deletes your CLI's files.
 - `hello` announces `transcript.read:<agent>` for Claude Code, Codex, Copilot CLI and OpenCode only while the switch is on. Turning it on or off reconnects the link.
+- **Speed (0.14.1).** Finding the job's worktree means asking Orca for every worktree, which is slow with many of them, so the plugin remembers each job's worktree folder in memory after the first page. It uses it only while the job keeps that worktree and the folder still exists, and forgets it when Orca removes the worktree. Each page logs how long it took, never what it read: `transcript.page ... path_ms=… read_ms=… total_ms=… path_cached=true|false`.
 
 ## Diagnostics
 
@@ -319,6 +320,7 @@ Desde 0.14.0 puedes revisar en CuriaBots todo lo que hizo el agente de un job: t
 - **Los huecos se ven.** El razonamiento cifrado, las imágenes, los registros que el plugin no puede leer y los tipos de registro que no conoce aparecen donde ocurren; nunca se descartan en silencio. Un campo largo se recorta a 16 KiB y se puede leer entero.
 - **Cuánto tiempo.** Mientras el CLI conserve sus ficheros (Claude Code los limpia a los 30 días por defecto) y el plugin conozca el job (los vivos y los últimos 200 cerrados por vinculación). CuriaBots nunca borra los ficheros de tu CLI.
 - `hello` anuncia `transcript.read:<agente>` para Claude Code, Codex, Copilot CLI y OpenCode solo con el interruptor encendido. Encenderlo o apagarlo reconecta la vinculación.
+- **Velocidad (0.14.1).** Encontrar el worktree del job obliga a pedirle a Orca todos los worktrees, lo que es lento cuando hay muchos, así que el plugin recuerda en memoria la carpeta del worktree de cada job tras la primera página. Solo la usa mientras el job conserva ese worktree y la carpeta sigue existiendo, y la olvida cuando Orca elimina el worktree. Cada página deja en el log cuánto tardó, nunca lo que leyó: `transcript.page ... path_ms=… read_ms=… total_ms=… path_cached=true|false`.
 
 ### Diagnóstico
 
