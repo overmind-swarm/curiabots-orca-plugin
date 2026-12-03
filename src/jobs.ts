@@ -513,7 +513,7 @@ export class JobManager {
     name: 'read_transcript' | 'read_transcript_entry',
     a: ReadTranscriptArgs | ReadTranscriptEntryArgs
   ): Promise<CommandResult> {
-    const started = Date.now()
+    const started = this.d.now()
     const own = this.own(linkId, a.job_id)
     if ('error' in own) return own.error
     const job = own.job
@@ -522,9 +522,9 @@ export class JobManager {
     if (!isTranscriptAgent(job.agent)) return fail('transcript_disabled', 'there is no history reader for this agent')
     if (job.phase === 'creating' || !job.workspace_id) return fail('transcript_unavailable', 'the job has no worktree yet')
     const where = await this.worktreePath(job)
-    const resolved = Date.now()
+    const resolved = this.d.now()
     // Durations only (issue #33): never the content, the cursor or a path.
-    const timing = (end = Date.now()) => ({
+    const timing = (end = this.d.now()) => ({
       path_ms: Math.round(resolved - started),
       read_ms: Math.round(end - resolved),
       total_ms: Math.round(end - started),
