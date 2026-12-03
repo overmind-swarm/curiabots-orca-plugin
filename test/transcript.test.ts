@@ -425,3 +425,54 @@ test('read_transcript: another link\'s job is forbidden, an unknown job not_foun
   const none = await h.skill.command('link-a', 'read_transcript', { job_id: JOB1 })
   assert.equal(none.error.code, 'transcript_unavailable', 'no session of the job on disk yet')
 })
+
+test('read_transcript: the worktree path is asked of Orca once per job, re-asked when the folder vanishes or the worktree is removed, and each page logs its durations', async () => {
+  const e = home()
+  const wt = mkdtempSync(join(tmpdir(), 'curia-wt-'))
+  dirs.push(wt)
+  h = await setup({ transcriptEnv: e })
+  await h.link('link-a', 'tok_' + 'a'.repeat(40))
+  await h.allow('link-a', ['p1'])
+  await allowTranscript('link-a')
+  await h.skill.command('link-a', 'start_job', start)
+  const job = h.plugin.store.jobsOf('link-a')[JOB1]!
+  claudeFile(e, 'job-session', claudeRecords(wt).map((r) => (typeof r === 'object' && r && 'timestamp' in r ? { ...r, timestamp: new Date(job.created_at + 60_000).toISOString() } : r)), { cwd: wt })
+  const list = h.host.handlers['workspace.list']!
+  let lists = 0
+  h.host.handlers['workspace.list'] = (p: any) => {
+    lists++
+    return { ...list(p), workspaces: list(p).workspaces.map((w: any) => ({ ...w, path: wt })) }
+  }
+  const page = async () => {
+    const r = await h!.skill.command('link-a', 'read_transcript', { job_id: JOB1, max_entries: 50 })
+    assert.equal(r.ok, true, JSON.stringify(r.error))
+  }
+  const pageLogs = () => h!.host.logs.filter((l) => l.startsWith('transcript.page'))
+
+  await page()
+  await page()
+  await page()
+  assert.equal(lists, 1, 'one workspace.list for three pages')
+  const logged = pageLogs()
+  assert.equal(logged.length, 3)
+  assert.match(logged[0]!, /path_cached=false/)
+  assert.match(logged[1]!, /path_cached=true/)
+  for (const l of logged) assert.match(l, /path_ms=\d+ read_ms=\d+ total_ms=\d+/)
+  assert.ok(!h.host.logs.join('\n').includes(wt), 'durations, never the path')
+
+  // A workspace.removed for another worktree keeps it; for the job's own one it is forgotten.
+  h.plugin.onWorkspaceRemoved({ workspaceListId: 'identity:wt2:local:ws-999' })
+  await page()
+  assert.equal(lists, 1)
+  h.plugin.onWorkspaceRemoved({ workspaceListId: job.workspace_id! })
+  const gone = await h.skill.command('link-a', 'read_transcript', { job_id: JOB1, max_entries: 50 })
+  assert.equal(lists, 2, 'asked again after the worktree was removed')
+  assert.equal(gone.ok, true, 'the folder is still listed here, so the history is still read')
+
+  // The folder vanishes: the remembered path is dropped and Orca is asked again.
+  rmSync(wt, { recursive: true, force: true })
+  const missing = await h.skill.command('link-a', 'read_transcript', { job_id: JOB1, max_entries: 50 })
+  assert.equal(lists, 3, 'asked again once the folder is gone')
+  assert.equal(missing.ok, true, JSON.stringify(missing.error))
+  assert.match(pageLogs().at(-1)!, /path_cached=false/)
+})
