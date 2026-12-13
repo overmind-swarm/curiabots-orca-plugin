@@ -12,6 +12,7 @@ const JOB1 = '11111111-1111-4111-8111-111111111111'
 const JOB2 = '22222222-2222-4222-8222-222222222222'
 const JOB3 = '33333333-3333-4333-8333-333333333333'
 const JOB4 = '44444444-4444-4444-8444-444444444444'
+const JOB5 = '55555555-5555-4555-8555-555555555555'
 const start = (job_id: string, extra: Record<string, unknown> = {}) => ({
   job_id,
   project_id: 'p1',
@@ -837,11 +838,11 @@ test('send while the agent works: typed after the same proofs; never on a permis
   assert.equal(titled.ok, true, JSON.stringify(titled))
   assert.equal(sends(), 3)
 
-  // an agent not verified never takes one mid-turn: Gemini CLI (interactive shell), aider (interactive commands)...
-  for (const agent of ['gemini', 'aider']) {
-    const id = agent === 'gemini' ? JOB3 : JOB4
+  // an agent not verified never takes one mid-turn: Gemini CLI (interactive shell), aider (interactive commands),
+  // Copilot CLI (Orca takes Enter on its trust prompt, dev#2443)...
+  for (const [agent, id, n] of [['gemini', JOB3, 3], ['aider', JOB4, 4], ['copilot', JOB5, 5]] as const) {
     await h.skill.command('link-a', 'start_job', start(id, { agent }))
-    h.host.handlers['agents.list'] = () => ({ agents: [{ terminalId: 'term_' + (agent === 'gemini' ? 3 : 4), state: 'working', title: 't', agent, stateStartedAt: 1 }] })
+    h.host.handlers['agents.list'] = () => ({ agents: [{ terminalId: 'term_' + n, state: 'working', title: 't', agent, stateStartedAt: 1 }] })
     h.showReply = { agentIdentity: agent, connected: true, writable: true }
     const r = await h.skill.command('link-a', 'send', { job_id: id, text: 'use branch x', enter: true })
     assert.equal(r.error?.code, 'forbidden', agent)
