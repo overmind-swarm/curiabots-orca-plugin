@@ -1276,7 +1276,8 @@ export async function readTranscriptEntry(e: TranscriptEnv, scope: JobScope, arg
 // still has a background shell running. Only a count leaves this function: nothing is sent, stored or logged.
 
 /** A shell Copilot left running: it will tell the agent when the shell completes (`mode: sync` past its wait, or moved by the user). */
-const SHELL_NOTIFIED = /<command with shellId: ([A-Za-z0-9_-]{1,80})\b[^>]*automatically notified when it completes/g
+// Bounded: a tool's output is untrusted text, and an unbounded `[^>]*` would be quadratic on it. Copilot's own notes are ~250 chars.
+const SHELL_NOTIFIED = /<command with shellId: ([A-Za-z0-9_-]{1,80})\b[^>]{0,600}?automatically notified when it completes/g
 /** A shell started in the background (`mode: async`). */
 const SHELL_STARTED = /<command started in background with shellId: ([A-Za-z0-9_-]{1,80})>/g
 /** A result that says a shell is over (`read_bash`, or the command's own result). */

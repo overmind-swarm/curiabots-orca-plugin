@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ExecFn, FsPort } from '../src/cli.ts'
 import type { GitFn } from '../src/addProject.ts'
 import type { TranscriptEnv } from '../src/transcript.ts'
+import type { JobTiming } from '../src/jobs.ts'
 import { Plugin } from '../src/plugin.ts'
 import type { PanelState } from '../src/plugin.ts'
 import { FakeHost } from './fake-host.ts'
@@ -59,7 +60,13 @@ export interface Harness {
 }
 
 export async function setup(
-  options: { timing?: Partial<typeof FAST>; stabilizeMs?: number; startupGraceMs?: number; transcriptEnv?: TranscriptEnv } = {}
+  options: {
+    timing?: Partial<typeof FAST>
+    stabilizeMs?: number
+    startupGraceMs?: number
+    transcriptEnv?: TranscriptEnv
+    jobTiming?: Partial<JobTiming>
+  } = {}
 ): Promise<Harness> {
   const skill = new FakeSkill()
   await skill.listen()
@@ -183,7 +190,7 @@ export async function setup(
       git,
       ...(options.transcriptEnv ? { transcriptEnv: options.transcriptEnv } : {}),
       timing: { ...FAST, ...options.timing },
-      jobTiming: { stabilizeMs: options.stabilizeMs ?? 60, reconcileMs: 3_600_000, graceMs: 0, startupGraceMs: options.startupGraceMs ?? 0, optionSettleMs: 5 },
+      jobTiming: { stabilizeMs: options.stabilizeMs ?? 60, reconcileMs: 3_600_000, graceMs: 0, startupGraceMs: options.startupGraceMs ?? 0, optionSettleMs: 5, ...options.jobTiming },
       random: () => 0.5,
       now: Date.now,
       postState: (s) => void states.push(s)
