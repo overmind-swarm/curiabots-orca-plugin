@@ -1268,3 +1268,81 @@ export async function readTranscriptEntry(e: TranscriptEnv, scope: JobScope, arg
   const next = offset + chunk.length < text.length ? offset + chunk.length : null
   return { chunk, total: text.length, next }
 }
+
+// ---- Copilot's background shells (dev#2442) --------------------------------------------------
+//
+// Copilot CLI sends a long command to the background and ends its turn; when the command ends it is told so and starts
+// another turn. Orca reports each of those ends as `done`, so the plugin holds a Copilot `idle` while the job's session
+// still has a background shell running. Only a count leaves this function: nothing is sent, stored or logged.
+
+/** A shell Copilot left running: it will tell the agent when the shell completes (`mode: sync` past its wait, or moved by the user). */
+// Bounded: a tool's output is untrusted text, and an unbounded `[^>]*` would be quadratic on it. Copilot's own notes are ~250 chars.
+const SHELL_NOTIFIED = /<command with shellId: ([A-Za-z0-9_-]{1,80})\b[^>]{0,600}?automatically notified when it completes/g
+/** A shell started in the background (`mode: async`). */
+const SHELL_STARTED = /<command started in background with shellId: ([A-Za-z0-9_-]{1,80})>/g
+/** A result that says a shell is over (`read_bash`, or the command's own result). */
+const SHELL_COMPLETED = /<shellId: ([A-Za-z0-9_-]{1,80}) completed\b/g
+/** These reset the shells: a new or resumed process numbers them again, and an old process's shells died with it. */
+const SHELL_RESET = new Set(['session.start', 'session.resume', 'session.shutdown'])
+
+/** The shells of a Copilot session (its `events.jsonl` records, oldest first) still running in the background. */
+export function pendingShells(records: unknown[]): string[] {
+  const open = new Set<string>()
+  for (const r of records) {
+    if (!isObj(r) || typeof r.type !== 'string') continue
+    const d = isObj(r.data) ? r.data : {}
+    if (SHELL_RESET.has(r.type)) {
+      open.clear()
+    } else if (r.type === 'tool.execution_complete') {
+      const content = isObj(d.result) ? str(d.result.content) : undefined
+      if (!content) continue
+      for (const m of content.matchAll(SHELL_NOTIFIED)) open.add(m[1])
+      for (const m of content.matchAll(SHELL_STARTED)) open.add(m[1])
+      for (const m of content.matchAll(SHELL_COMPLETED)) open.delete(m[1])
+    } else if (r.type === 'tool.execution_start' && d.toolName === 'stop_bash' && isObj(d.arguments)) {
+      const id = d.arguments.shellId
+      if (typeof id === 'string' || typeof id === 'number') open.delete(String(id))
+    } else if (r.type === 'system.notification' && isObj(d.kind) && d.kind.type === 'shell_completed') {
+      const id = d.kind.shellId
+      if (typeof id === 'string' || typeof id === 'number') open.delete(String(id))
+    }
+  }
+  return [...open]
+}
+
+/**
+ * How many background shells the job's newest Copilot session has running now, read from at most the last
+ * `MAX_READ_BYTES` of its `events.jsonl`. Null when it cannot tell (no session, unreadable): the caller then does not wait.
+ */
+export async function copilotPendingShells(e: TranscriptEnv, scope: JobScope): Promise<number | null> {
+  if (scope.agent !== 'copilot') return null
+  try {
+    const sources = await copilotSources(e, scope)
+    const newest = sources.sort((a, b) => b.startedAt - a.startedAt)[0]
+    if (!newest?.file) return null
+    const fh = await open(newest.file, 'r')
+    try {
+      const { size } = await fh.stat()
+      const from = Math.max(0, size - MAX_READ_BYTES)
+      const buf = Buffer.alloc(size - from)
+      const { bytesRead } = await fh.read(buf, 0, buf.length, from)
+      const lines = buf.subarray(0, bytesRead).toString('utf8').split('\n')
+      // Read from the middle of the file: its first line is cut.
+      if (from > 0) lines.shift()
+      const records: unknown[] = []
+      for (const line of lines) {
+        if (!line) continue
+        try {
+          records.push(JSON.parse(line))
+        } catch {
+          // a line being written, or not JSON: skipped
+        }
+      }
+      return pendingShells(records).length
+    } finally {
+      await fh.close()
+    }
+  } catch {
+    return null
+  }
+}

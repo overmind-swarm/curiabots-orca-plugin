@@ -15,7 +15,7 @@ import { stat } from 'node:fs/promises'
 import type { ErrorCode, JobEvent, JobState, Limits, OrcaState } from './wire.ts'
 import { MAX_PROMPT_BYTES, isCommandName, mapState, validateArgs } from './wire.ts'
 import type { ReadTranscriptArgs, ReadTranscriptEntryArgs } from './wire.ts'
-import { TranscriptError, defaultTranscriptEnv, isTranscriptAgent, readTranscript, readTranscriptEntry } from './transcript.ts'
+import { TranscriptError, copilotPendingShells, defaultTranscriptEnv, isTranscriptAgent, readTranscript, readTranscriptEntry } from './transcript.ts'
 import type { TranscriptEnv } from './transcript.ts'
 
 /**
@@ -49,8 +49,23 @@ export interface JobTiming {
   startupGraceMs?: number
   /** How long the selector gets to redraw after a key, before the screen is read again (dev#2608). Absent: 400. */
   optionSettleMs?: number
+  /**
+   * A Copilot `idle` is held while its session has background shells running (dev#2442): it is looked at again this
+   * often. Absent: 15 s.
+   */
+  backgroundRecheckMs?: number
+  /** And held at most this long since the agent went `done`, so a shell that never reports cannot hide the end. Absent: 30 min. */
+  backgroundMaxHoldMs?: number
 }
-export const DEFAULT_JOB_TIMING: JobTiming = { stabilizeMs: 5000, reconcileMs: 60_000, graceMs: 15_000, startupGraceMs: 60_000, optionSettleMs: 400 }
+export const DEFAULT_JOB_TIMING: JobTiming = {
+  stabilizeMs: 5000,
+  reconcileMs: 60_000,
+  graceMs: 15_000,
+  startupGraceMs: 60_000,
+  optionSettleMs: 400,
+  backgroundRecheckMs: 15_000,
+  backgroundMaxHoldMs: 30 * 60_000
+}
 
 /** Arrow up: moves a Claude Code selector's cursor out of its free-text field, where digits are typed (dev#2608). */
 const CURSOR_UP = '\u001b[A'
@@ -154,6 +169,8 @@ export class JobManager {
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Per job, the selector the last option answered (its key) and that option, until the agent leaves `waiting`. */
   private answered = new Map<string, { key: string; n: number }>()
+  /** Per job, since when its Copilot `idle` is held for background shells (dev#2442). Memory only. */
+  private heldSince = new Map<string, number>()
   private inflight = new Map<string, Promise<CommandResult>>()
   private reconcileTimer: ReturnType<typeof setInterval> | null = null
   /**
@@ -993,6 +1010,7 @@ export class JobManager {
     if (phase === 'gone') this.worktrees.delete(job.job_id)
     if (phase === 'stopped' && reason) job.stop_reason = reason
     job.updated_at = this.d.now()
+    this.heldSince.delete(job.job_id)
     const t = this.timers.get(job.job_id)
     if (t) clearTimeout(t)
     this.timers.delete(job.job_id)
@@ -1041,6 +1059,8 @@ export class JobManager {
   private observe(job: JobRecord, orca: OrcaState, outcome: string | null): void {
     // Out of `waiting` the agent took an answer (or dropped the question): the same question asked again is a new one.
     if (orca !== 'waiting') this.answered.delete(job.job_id)
+    // Back to work (or a question): the next end of turn is a new one. A repeated `done` keeps the hold's start.
+    if (orca !== 'done') this.heldSince.delete(job.job_id)
     job.orca_state = orca
     job.outcome = outcome
     job.updated_at = this.d.now()
@@ -1058,6 +1078,7 @@ export class JobManager {
     const job = this.d.store.jobsOf(linkId)[jobId]
     if (!job || job.phase !== 'running' || !job.orca_state) return
     const state = mapState(job.orca_state, job.outcome ?? undefined)
+    if (state === 'idle' && (await this.holdForBackground(job))) return
     const screen = EXCERPT_STATES.has(state) ? await this.readScreen(job) : undefined
     const excerpt = screen?.excerpt
     const options = state === 'waiting_user' ? (screen?.options ?? []) : []
@@ -1071,6 +1092,43 @@ export class JobManager {
     this.emitStatus(job, state, excerpt, options)
     await this.d.store.saveJobs(linkId)
     this.d.changed()
+  }
+
+  /**
+   * A Copilot end of turn while its background shells still run is not the end of the work: the agent starts another
+   * turn when they complete (dev#2442). True when the `idle` is held, with another look scheduled. Only on links that
+   * allow reading the job's history; every doubt (no consent, no session, unreadable, another host, past the cap)
+   * reports it as before.
+   */
+  private async holdForBackground(job: JobRecord): Promise<boolean> {
+    // The session is the job's history: without the user's consent it is not read at all, not even for a count.
+    if (this.d.transcriptAllowed?.(job.link_id) !== true) return false
+    if (job.agent !== 'copilot' || !job.workspace_id) return false
+    const now = this.d.now()
+    const since = this.heldSince.get(job.job_id) ?? now
+    const maxHold = this.d.timing.backgroundMaxHoldMs ?? DEFAULT_JOB_TIMING.backgroundMaxHoldMs!
+    if (now - since >= maxHold) {
+      this.heldSince.delete(job.job_id)
+      this.log('job.status.hold_expired', { link_id: job.link_id, job_id: job.job_id, held_ms: now - since })
+      return false
+    }
+    const where = await this.worktreePath(job)
+    if ('error' in where) return false
+    const env = this.d.transcriptEnv ?? defaultTranscriptEnv()
+    const pending = await copilotPendingShells(env, { agent: job.agent, path: where.path, createdAt: job.created_at })
+    // The state may have moved while the session was read: that event already scheduled its own settle.
+    if (job.phase !== 'running' || this.timers.has(job.job_id) || job.orca_state !== 'done') return true
+    if (!pending) {
+      this.heldSince.delete(job.job_id)
+      return false
+    }
+    this.heldSince.set(job.job_id, since)
+    this.log('job.status.held', { link_id: job.link_id, job_id: job.job_id, shells: pending, held_ms: now - since })
+    this.timers.set(
+      job.job_id,
+      setTimeout(() => void this.settle(job.link_id, job.job_id), this.d.timing.backgroundRecheckMs ?? DEFAULT_JOB_TIMING.backgroundRecheckMs!)
+    )
+    return true
   }
 
   onWorkspaceRemoved(payload: { workspaceId?: string; workspaceListId?: string }): void {
