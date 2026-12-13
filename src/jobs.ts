@@ -27,12 +27,14 @@ const EXCERPT_STATES = new Set<JobState>(['waiting_user', 'idle', 'failed', 'sto
 const ORCA_STATES = new Set(['working', 'blocked', 'waiting', 'done'])
 /**
  * Agents that take a message mid-turn (contract §1), as if the user typed it and pressed Enter: their CLI decides whether
- * in this turn (Codex, Copilot) or right after (Claude Code, OpenCode). Only verified ones, live on 2026-11-28: their
+ * in this turn (Codex) or right after (Claude Code, OpenCode). Only verified ones, live on 2026-11-28: their
  * commands run with no terminal (`tty`: not a tty, stdin /dev/null), so no command reads what is typed, and Orca refuses
  * Enter on their trust or permission prompts. Not Gemini CLI or Qwen Code: their interactive shell takes typed text once
- * focused. Others (aider runs commands interactively, for one) stay out until verified. `hello` announces the list.
+ * focused. Not Copilot CLI (dev#2443, Orca 1.4.308, Copilot CLI 1.0.125): on its folder-trust prompt Orca takes
+ * `--text … --enter` and reports `agentWait.reason: agent-trust-workspace`, so Enter would answer the prompt. Others
+ * (aider runs commands interactively, for one) stay out until verified. `hello` announces the list.
  */
-export const WORKING_SEND_AGENTS = ['claude', 'codex', 'copilot', 'opencode'] as const
+export const WORKING_SEND_AGENTS = ['claude', 'codex', 'opencode'] as const
 const WORKING_SEND_SET = new Set<string>(WORKING_SEND_AGENTS)
 
 export interface JobTiming {
