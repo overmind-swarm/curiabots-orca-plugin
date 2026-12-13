@@ -62,10 +62,22 @@ function session(e: TranscriptEnv, records: unknown[]): string {
 const states = () => h!.skill.events('link-a').map((e) => e.event.state)
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-async function copilotJob(e: TranscriptEnv, jobTiming: Record<string, number> = {}): Promise<void> {
+/** Turns the history consent on and waits for the link to reconnect and say hello again. */
+async function allowTranscript(linkId: string): Promise<void> {
+  const before = h!.skill.connOf(linkId)
+  assert.equal(await h!.plugin.setAllowTranscript(linkId, true), true)
+  await until(() => {
+    const c = h!.skill.connOf(linkId)
+    return Boolean(c && c !== before && c.hello && c.link_id)
+  })
+  await wait(50)
+}
+
+async function copilotJob(e: TranscriptEnv, jobTiming: Record<string, number> = {}, consent = true): Promise<void> {
   h = await setup({ transcriptEnv: e, jobTiming: { backgroundRecheckMs: 30, backgroundMaxHoldMs: 60_000, ...jobTiming } })
   await h.link('link-a', 'tok_' + 'a'.repeat(40))
   await h.allow('link-a', ['p1'])
+  if (consent) await allowTranscript('link-a')
   const r = await h.skill.command('link-a', 'start_job', start)
   assert.equal(r.ok, true, JSON.stringify(r.error))
   h.agentEvent('term_1', 'working')
@@ -154,6 +166,31 @@ test('a shell that never reports holds the idle only up to the cap, counted from
   await until(() => states().includes('idle'))
   assert.deepEqual(states(), ['working', 'idle'])
   assert.match(h!.host.logs.join('\n'), /job\.status\.hold_expired/)
+})
+
+test('without the history consent the session is never looked for and the idle comes as before', async () => {
+  const base = home()
+  session(base, [backgrounded('0')])
+  // Every read of the CLIs' folders goes through these: counting them shows the session is not even looked for.
+  let touched = 0
+  const e: TranscriptEnv = {
+    get home() {
+      touched++
+      return base.home
+    },
+    get env() {
+      touched++
+      return base.env
+    },
+    platform: base.platform
+  }
+  await copilotJob(e, {}, false)
+  h!.agentEvent('term_1', 'done', SUCCESS)
+  await until(() => states().includes('idle'))
+  await wait(100)
+  assert.deepEqual(states(), ['working', 'idle'])
+  assert.doesNotMatch(h!.host.logs.join('\n'), /job\.status\.held/)
+  assert.equal(touched, 0, 'the Copilot session is not read')
 })
 
 test('without a readable session, or with no shell running, a Copilot idle comes as before', async () => {

@@ -1096,10 +1096,13 @@ export class JobManager {
 
   /**
    * A Copilot end of turn while its background shells still run is not the end of the work: the agent starts another
-   * turn when they complete (dev#2442). True when the `idle` is held, with another look scheduled. Every doubt (no
-   * session, unreadable, another host, past the cap) reports it as before.
+   * turn when they complete (dev#2442). True when the `idle` is held, with another look scheduled. Only on links that
+   * allow reading the job's history; every doubt (no consent, no session, unreadable, another host, past the cap)
+   * reports it as before.
    */
   private async holdForBackground(job: JobRecord): Promise<boolean> {
+    // The session is the job's history: without the user's consent it is not read at all, not even for a count.
+    if (this.d.transcriptAllowed?.(job.link_id) !== true) return false
     if (job.agent !== 'copilot' || !job.workspace_id) return false
     const now = this.d.now()
     const since = this.heldSince.get(job.job_id) ?? now
